@@ -21,3 +21,7 @@ desktop.ini
 .idea/
 *.swp
 *~
+
+# Local developer notes (never push)
+NOTES.md
+ROADMAP.md
