@@ -1,0 +1,223 @@
+use crate::platform;
+use crate::state::AppStateHandle;
+use std::collections::HashMap;
+use std::thread;
+use std::time::{Duration, Instant};
+use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+
+fn shorten_cpu_brand(raw: &str) -> String {
+    let cleaned = raw
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("CPU ", "")
+        .replace("Processor", "");
+    let trimmed = cleaned.split('@').next().unwrap_or(&cleaned).trim();
+    let collapsed: Vec<&str> = trimmed.split_whitespace().collect();
+    let s = collapsed.join(" ");
+    if s.is_empty() {
+        "System CPU".into()
+    } else {
+        s.chars().take(28).collect()
+    }
+}
+
+fn read_cpu_temp_c(components: &mut Components) -> Option<f32> {
+    components.refresh(true);
+
+    // 1. Direct Linux hwmon priority scan (coretemp, k10temp, zenpower, cpu_thermal, acpitz)
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
+            let mut best_priority = 99usize;
+            let mut best_temp: Option<f32> = None;
+            let drivers = ["coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"];
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let name = std::fs::read_to_string(p.join("name"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
+                if let Some(prio) = drivers.iter().position(|&d| name == d) {
+                    if prio < best_priority {
+                        if let Ok(raw) = std::fs::read_to_string(p.join("temp1_input")) {
+                            if let Ok(mc) = raw.trim().parse::<f32>() {
+                                let c = mc / 1000.0;
+                                if (5.0..125.0).contains(&c) {
+                                    best_priority = prio;
+                                    best_temp = Some(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if best_temp.is_some() {
+                return best_temp;
+            }
+        }
+    }
+
+    // 2. Cross-platform sysinfo::Components fallback (Linux & Windows)
+    let mut fallback = None;
+    for comp in components.list() {
+        let lbl = comp.label().to_lowercase();
+        let Some(t) = comp.temperature() else {
+            continue;
+        };
+        if !(5.0..125.0).contains(&t) {
+            continue;
+        }
+        if lbl.contains("package") || lbl.contains("tctl") || lbl.contains("cpu") || lbl.contains("core 0") {
+            return Some(t);
+        }
+        if fallback.is_none() {
+            fallback = Some(t);
+        }
+    }
+    fallback
+}
+
+pub fn spawn_perf_service(state: AppStateHandle) {
+    thread::Builder::new()
+        .name("perf-telemetry".into())
+        .spawn(move || {
+            let mut sys = System::new_with_specifics(
+                RefreshKind::nothing()
+                    .with_cpu(CpuRefreshKind::everything())
+                    .with_memory(MemoryRefreshKind::everything()),
+            );
+            let mut components = Components::new_with_refreshed_list();
+            let cpu_name = sys
+                .cpus()
+                .first()
+                .map(|c| shorten_cpu_brand(c.brand()))
+                .unwrap_or_else(|| "System CPU".into());
+
+            if let Ok(mut st) = state.lock() {
+                st.perf.cpu_name = cpu_name;
+            }
+
+            let mut last_fired: HashMap<String, Instant> = HashMap::new();
+            let mut tick: u64 = 0;
+
+            loop {
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+
+                let cpu_pct = sys.global_cpu_usage();
+                let ram_used_gb = sys.used_memory() as f32 / (1024.0 * 1024.0 * 1024.0);
+                let ram_total_gb = (sys.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0)).max(0.1);
+
+                let (gpu_opt, cpu_temp_opt) = if tick.is_multiple_of(2) {
+                    (
+                        Some(platform::query_gpu_telemetry()),
+                        Some(read_cpu_temp_c(&mut components)),
+                    )
+                } else {
+                    (None, None)
+                };
+                tick = tick.wrapping_add(1);
+
+                let now = Instant::now();
+
+                if let Ok(mut st) = state.lock() {
+                    st.perf.cpu_pct = cpu_pct;
+                    st.perf.ram_used_gb = ram_used_gb;
+                    st.perf.ram_total_gb = ram_total_gb;
+                    if let Some(gpu) = gpu_opt {
+                        st.perf.gpu = gpu;
+                    }
+                    if let Some(t) = cpu_temp_opt {
+                        st.perf.cpu_temp_c = t;
+                    }
+
+                    if st.perf.cpu_history.len() >= 48 {
+                        st.perf.cpu_history.pop_front();
+                    }
+                    st.perf.cpu_history.push_back(cpu_pct);
+
+                    if st.perf.gpu_history.len() >= 48 {
+                        st.perf.gpu_history.pop_front();
+                    }
+                    let gpu_u = st.perf.gpu.usage_pct.unwrap_or(0.0);
+                    st.perf.gpu_history.push_back(gpu_u);
+
+                    if st.perf.fps_history.len() >= 48 {
+                        st.perf.fps_history.pop_front();
+                    }
+                    let fps = st.perf.fps;
+                    st.perf.fps_history.push_back(fps);
+
+                    // Fire any due snoozed reminders
+                    let mut due_snoozed = Vec::new();
+                    st.snoozed_reminders.retain(|(at, title)| {
+                        if now >= *at {
+                            due_snoozed.push(title.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for title in due_snoozed {
+                        st.push_notification(
+                            "Snoozed Reminder",
+                            title,
+                            "5 min snooze elapsed",
+                            false,
+                            true,
+                        );
+                    }
+
+                    // Evaluate in-game reminders
+                    let reminders = st.config.reminders.clone();
+                    for rem in reminders {
+                        if !rem.enabled || rem.interval_minutes == 0 {
+                            last_fired.remove(&rem.id);
+                            continue;
+                        }
+                        let entry = last_fired.entry(rem.id.clone()).or_insert(now);
+                        if now.duration_since(*entry)
+                            >= Duration::from_secs(rem.interval_minutes as u64 * 60)
+                        {
+                            *entry = now;
+                            st.push_notification(
+                                "In-Game Reminder",
+                                rem.title.clone(),
+                                format!("Every {} min", rem.interval_minutes),
+                                false,
+                                true,
+                            );
+                        }
+                    }
+                }
+
+                let perf_visible = state
+                    .lock()
+                    .map(|s| s.config.enabled_tabs.perf || s.config.show_perf_strip_in_compact)
+                    .unwrap_or(false);
+                thread::sleep(if perf_visible {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(5)
+                });
+            }
+        })
+        .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortens_cpu_brand_cleanly() {
+        assert_eq!(
+            shorten_cpu_brand("Intel(R) Core(TM) i5-7200U CPU @ 2.50GHz"),
+            "Intel Core i5-7200U"
+        );
+        assert_eq!(
+            shorten_cpu_brand("AMD Ryzen 7 7800X3D 8-Core Processor"),
+            "AMD Ryzen 7 7800X3D 8-Core"
+        );
+    }
+}

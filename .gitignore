@@ -1,0 +1,23 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Packaged release artifacts
+*.AppImage
+*.deb
+*.zip
+*.tar.gz
+*.exe
+*.lnk
+Skar.AppDir/
+dist/
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*~

@@ -1,0 +1,1130 @@
+#![cfg(target_os = "windows")]
+
+use crate::config::{HudShape, ThemeKind};
+use crate::platform::{
+    BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, NotificationEntry,
+    PlatformEvent, PlaybackStatus, SystemAction,
+};
+use chrono::Local;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
+use windows::core::{PCSTR, PCWSTR};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
+use windows::Storage::Streams::DataReader;
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, SRCCOPY,
+};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{
+    eCapture, eCommunications, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_SZ,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY, VK_D, VK_LWIN,
+    VK_VOLUME_DOWN, VK_VOLUME_UP,
+};
+use windows::Win32::UI::Shell::{
+    DragQueryFileW, ShellExecuteW, Shell_NotifyIconW, HDROP, NIF_ICON, NIF_MESSAGE, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, GetWindowLongW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, TrackPopupMenu,
+    TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+};
+
+static CAPTURE_EXCLUDED: AtomicBool = AtomicBool::new(false);
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const WM_TRAYICON: u32 = WM_USER + 42;
+const CMD_TOGGLE_HUD: usize = 1001;
+const CMD_TOGGLE_SHAPE: usize = 1002;
+const CMD_CYCLE_THEME: usize = 1003;
+const CMD_TOGGLE_MIC: usize = 1004;
+const CMD_OPEN_SETTINGS: usize = 1005;
+const CMD_QUIT: usize = 1006;
+
+static TRAY_TX: OnceLock<Sender<PlatformEvent>> = OnceLock::new();
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[repr(C)]
+struct SystemPowerStatus {
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+    system_status_flag: u8,
+    battery_life_time: u32,
+    battery_full_life_time: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+}
+
+pub fn query_battery_info() -> BatteryInfo {
+    let mut s = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 255,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: 0,
+        battery_full_life_time: 0,
+    };
+    unsafe {
+        if GetSystemPowerStatus(&mut s) != 0 && s.battery_life_percent <= 100 && (s.battery_flag & 128) == 0 {
+            return BatteryInfo {
+                percent: Some(s.battery_life_percent),
+                charging: s.ac_line_status == 1 || (s.battery_flag & 8) != 0,
+            };
+        }
+    }
+    BatteryInfo::default()
+}
+
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn get_primary_monitor() -> MonitorGeometry {
+    unsafe {
+        let width = GetSystemMetrics(SM_CXSCREEN);
+        let height = GetSystemMetrics(SM_CYSCREEN);
+        MonitorGeometry {
+            x: 0,
+            y: 0,
+            width: if width > 0 { width } else { 1920 },
+            height: if height > 0 { height } else { 1080 },
+        }
+    }
+}
+
+pub fn configure_hud_window(
+    title: &str,
+    theme: ThemeKind,
+    _shape: HudShape,
+    fullscreen_overlay: bool,
+) {
+    let wide = to_wide(title);
+    unsafe {
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+
+        // Hide from taskbar / Alt-Tab and toggle topmost cleanly
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let mut new_ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        if fullscreen_overlay {
+            new_ex |= WS_EX_TOPMOST.0;
+        } else {
+            new_ex &= !WS_EX_TOPMOST.0;
+        }
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
+
+        let _ = SetWindowPos(
+            hwnd,
+            if fullscreen_overlay {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+
+        // Let egui paint custom notch/pill corners without DWM rectangular clipping
+        let corner_pref = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref as *const _ as *const _,
+            std::mem::size_of_val(&corner_pref) as u32,
+        );
+
+        // Exclude Skar from screen capture (Win10 2004+ / Win11) so BitBlt captures live
+        // windows & wallpaper behind it with ZERO self-capture for real optical Liquid Glass!
+        let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        CAPTURE_EXCLUDED.store(excluded, Ordering::Relaxed);
+
+        // When WDA_EXCLUDEFROMCAPTURE succeeds, disable DWM rectangular acrylic so our custom
+        // optical SDF refraction paints cleanly inside rounded + concave-ear corners.
+        let backdrop = match theme {
+            ThemeKind::LiquidGlass if !excluded => DWMSBT_TRANSIENTWINDOW,
+            _ => DWMSBT_NONE,
+        };
+        let dwm_res = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const _,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+        if dwm_res.is_err() && !excluded {
+            apply_win10_accent(hwnd, theme);
+        }
+    }
+}
+
+pub fn capture_desktop_backdrop(x: i32, y: i32, w: u32, h: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if !CAPTURE_EXCLUDED.load(Ordering::Relaxed) || w == 0 || h == 0 {
+        return None;
+    }
+    unsafe {
+        let screen_dc = GetDC(HWND::default());
+        if screen_dc.is_invalid() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_invalid() {
+            ReleaseDC(HWND::default(), screen_dc);
+            return None;
+        }
+        let bmp = CreateCompatibleBitmap(screen_dc, w as i32, h as i32);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(HWND::default(), screen_dc);
+            return None;
+        }
+        let old = SelectObject(mem_dc, bmp);
+        let blt_ok = BitBlt(mem_dc, 0, 0, w as i32, h as i32, screen_dc, x, y, SRCCOPY).is_ok();
+        // Deselect bitmap BEFORE calling GetDIBits (required by Win32 GDI spec!)
+        SelectObject(mem_dc, old);
+
+        let mut out = None;
+        let byte_len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4));
+        if blt_ok {
+            if let Some(len) = byte_len {
+                let mut bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(h as i32), // top-down DIB
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bgra = vec![0u8; len];
+                let rows = GetDIBits(
+                    mem_dc,
+                    bmp,
+                    0,
+                    h,
+                    Some(bgra.as_mut_ptr() as *mut _),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                if rows > 0 {
+                    let mut rgba = Vec::with_capacity(bgra.len());
+                    for px in bgra.as_chunks::<4>().0.iter() {
+                        rgba.push(px[2]);
+                        rgba.push(px[1]);
+                        rgba.push(px[0]);
+                        rgba.push(255);
+                    }
+                    out = Some((w, h, rgba));
+                }
+            }
+        }
+
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(HWND::default(), screen_dc);
+        out
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_window_bounds_atomic(title: &str, x: i32, y: i32, w: u32, h: u32) {
+    let wide = to_wide(title);
+    unsafe {
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if w == 0 || h == 0 {
+            flags |= SWP_NOSIZE;
+        }
+        let _ = SetWindowPos(hwnd, HWND::default(), x, y, w as i32, h as i32, flags);
+    }
+}
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut std::ffi::c_void,
+    cb_data: usize,
+}
+
+unsafe fn apply_win10_accent(hwnd: HWND, theme: ThemeKind) {
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    let user32 = to_wide("user32.dll");
+    let Ok(hmod) = GetModuleHandleW(PCWSTR(user32.as_ptr())) else {
+        return;
+    };
+    let Some(proc_fn) = GetProcAddress(hmod, PCSTR(c"SetWindowCompositionAttribute".as_ptr() as *const u8)) else {
+        return;
+    };
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+    let set_wca: SetWcaFn = std::mem::transmute(proc_fn);
+
+    let (state, color) = match theme {
+        ThemeKind::LiquidGlass => (ACCENT_ENABLE_ACRYLICBLURBEHIND, 0x7820_1612u32),
+        _ => (ACCENT_DISABLED, 0),
+    };
+    let mut policy = AccentPolicy {
+        accent_state: state,
+        accent_flags: 2,
+        gradient_color: color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: &mut policy as *mut _ as *mut std::ffi::c_void,
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    let _ = set_wca(hwnd, &mut data);
+}
+
+pub fn start_platform_services(event_tx: Sender<PlatformEvent>) {
+    let _ = TRAY_TX.set(event_tx.clone());
+
+    // 1. Global Ctrl+Alt+M hotkey thread
+    let hk_tx = event_tx.clone();
+    thread::Builder::new()
+        .name("win-hotkey".into())
+        .spawn(move || run_hotkey_thread(hk_tx))
+        .ok();
+
+    // 2. Native Win32 System Tray thread
+    thread::Builder::new()
+        .name("win-tray".into())
+        .spawn(run_tray_thread)
+        .ok();
+
+    // 3. Windows UserNotificationListener polling thread
+    let notif_tx = event_tx;
+    thread::Builder::new()
+        .name("win-notifications".into())
+        .spawn(move || run_windows_notification_listener(notif_tx))
+        .ok();
+}
+
+fn run_hotkey_thread(tx: Sender<PlatformEvent>) {
+    unsafe {
+        if RegisterHotKey(
+            HWND::default(),
+            1,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            0x4D, // 'M'
+        )
+        .is_err()
+        {
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+            if msg.message == WM_HOTKEY && msg.wParam.0 == 1 {
+                let _ = tx.send(PlatformEvent::GlobalMicMuteTriggered);
+            }
+        }
+        let _ = UnregisterHotKey(HWND::default(), 1);
+    }
+}
+
+unsafe extern "system" fn tray_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TRAYICON => {
+            let ev = lparam.0 as u32;
+            if ev == WM_LBUTTONUP {
+                if let Some(tx) = TRAY_TX.get() {
+                    let _ = tx.send(PlatformEvent::TrayToggleHud);
+                }
+            } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                if let Ok(menu) = CreatePopupMenu() {
+                    let items = [
+                        (CMD_TOGGLE_HUD, "Toggle HUD"),
+                        (CMD_TOGGLE_SHAPE, "Switch Notch / Floating Island"),
+                        (CMD_CYCLE_THEME, "Cycle Theme"),
+                        (CMD_TOGGLE_MIC, "Toggle Mic Mute (Ctrl+Alt+M)"),
+                        (CMD_OPEN_SETTINGS, "Settings..."),
+                    ];
+                    for (id, label) in items {
+                        let w = to_wide(label);
+                        let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(w.as_ptr()));
+                    }
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let q = to_wide("Quit Skar");
+                    let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(q.as_ptr()));
+
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = SetForegroundWindow(hwnd);
+                    let cmd = TrackPopupMenu(
+                        menu,
+                        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                        pt.x,
+                        pt.y,
+                        0,
+                        hwnd,
+                        None,
+                    );
+                    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+                    let _ = DestroyMenu(menu);
+                    if cmd.0 > 0 {
+                        handle_tray_command(cmd.0 as usize);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            handle_tray_command(wparam.0 & 0xFFFF);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn handle_tray_command(cmd_id: usize) {
+    if let Some(tx) = TRAY_TX.get() {
+        match cmd_id {
+            CMD_TOGGLE_HUD => {
+                let _ = tx.send(PlatformEvent::TrayToggleHud);
+            }
+            CMD_TOGGLE_SHAPE => {
+                let _ = tx.send(PlatformEvent::TrayToggleShape);
+            }
+            CMD_CYCLE_THEME => {
+                let _ = tx.send(PlatformEvent::TrayCycleTheme);
+            }
+            CMD_TOGGLE_MIC => {
+                let _ = tx.send(PlatformEvent::TrayToggleMicMute);
+            }
+            CMD_OPEN_SETTINGS => {
+                let _ = tx.send(PlatformEvent::TrayOpenSettings);
+            }
+            CMD_QUIT => {
+                let _ = tx.send(PlatformEvent::TrayQuit);
+                PostQuitMessage(0);
+            }
+            _ => {}
+        }
+    }
+}
+
+unsafe fn create_custom_tray_icon() -> Option<HICON> {
+    let (w, h, rgba) = crate::hud::icons::app_icon_rgba();
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
+    }
+    let hbm_color = CreateBitmap(w as i32, h as i32, 1, 32, Some(bgra.as_ptr() as *const _));
+    let mask_bytes = vec![0u8; ((w * h) / 8) as usize];
+    let hbm_mask = CreateBitmap(w as i32, h as i32, 1, 1, Some(mask_bytes.as_ptr() as *const _));
+    let ii = ICONINFO {
+        fIcon: BOOL(1),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    let icon = CreateIconIndirect(&ii).ok();
+    let _ = DeleteObject(hbm_color);
+    let _ = DeleteObject(hbm_mask);
+    icon
+}
+
+fn run_tray_thread() {
+    unsafe {
+        let class_name = to_wide("SkarTrayWindowClass");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(tray_wnd_proc),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let Ok(hwnd) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(class_name.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            0,
+            0,
+            HWND::default(),
+            None,
+            None,
+            None,
+        ) else {
+            return;
+        };
+
+        let custom_hicon = create_custom_tray_icon();
+        let tray_hicon = custom_hicon
+            .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_TRAYICON,
+            hIcon: tray_hicon,
+            ..Default::default()
+        };
+        let tip = to_wide("Skar — Dynamic Island HUD");
+        let copy_len = tip.len().min(nid.szTip.len());
+        nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        if let Some(hi) = custom_hicon {
+            let _ = DestroyIcon(hi);
+        }
+    }
+}
+
+fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
+    let Ok(listener) = UserNotificationListener::Current() else {
+        return;
+    };
+    let access = listener
+        .RequestAccessAsync()
+        .ok()
+        .and_then(|op| op.get().ok());
+    if access != Some(UserNotificationListenerAccessStatus::Allowed) {
+        return;
+    }
+
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut initialized = false;
+
+    loop {
+        if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
+            if let Ok(list) = op.get() {
+                let count = list.Size().unwrap_or(0);
+                for i in 0..count {
+                    if let Ok(n) = list.GetAt(i) {
+                        let id = n.Id().unwrap_or(0);
+                        if seen.insert(id) && initialized {
+                            let app_name = n
+                                .AppInfo()
+                                .ok()
+                                .and_then(|a| a.DisplayInfo().ok())
+                                .and_then(|d| d.DisplayName().ok())
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| "Windows".into());
+
+                            let mut title = String::new();
+                            let mut body = String::new();
+                            if let Ok(notif) = n.Notification() {
+                                if let Ok(visual) = notif.Visual() {
+                                    if let Ok(template) = KnownNotificationBindings::ToastGeneric() {
+                                        if let Ok(binding) = visual.GetBinding(&template) {
+                                            if let Ok(texts) = binding.GetTextElements() {
+                                                let tcount = texts.Size().unwrap_or(0);
+                                                if tcount >= 1 {
+                                                    title = texts
+                                                        .GetAt(0)
+                                                        .ok()
+                                                        .and_then(|e| e.Text().ok())
+                                                        .map(|s| s.to_string())
+                                                        .unwrap_or_default();
+                                                }
+                                                if tcount >= 2 {
+                                                    body = texts
+                                                        .GetAt(1)
+                                                        .ok()
+                                                        .and_then(|e| e.Text().ok())
+                                                        .map(|s| s.to_string())
+                                                        .unwrap_or_default();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !title.is_empty() || !body.is_empty() {
+                                let _ = tx.send(PlatformEvent::NotificationReceived(
+                                    NotificationEntry {
+                                        id: id as u64,
+                                        app_name,
+                                        title,
+                                        body,
+                                        timestamp: Local::now(),
+                                        is_urgent: false,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+                initialized = true;
+            }
+        }
+        thread::sleep(Duration::from_millis(1500));
+    }
+}
+
+fn read_smtc_session_info(
+    session: &windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+) -> MediaInfo {
+    let player_name = session
+        .SourceAppUserModelId()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "Media".into());
+
+    let status = session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|p| p.PlaybackStatus().ok())
+        .map(|s| match s {
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing => {
+                PlaybackStatus::Playing
+            }
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused => {
+                PlaybackStatus::Paused
+            }
+            _ => PlaybackStatus::Stopped,
+        })
+        .unwrap_or(PlaybackStatus::Stopped);
+
+    let (title, artist, album) = session
+        .TryGetMediaPropertiesAsync()
+        .ok()
+        .and_then(|op| op.get().ok())
+        .map(|props| {
+            (
+                props.Title().map(|s| s.to_string()).unwrap_or_default(),
+                props.Artist().map(|s| s.to_string()).unwrap_or_default(),
+                props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+
+    let (position_secs, duration_secs) = session
+        .GetTimelineProperties()
+        .ok()
+        .map(|tl| {
+            let mut pos = tl
+                .Position()
+                .map(|t| t.Duration as f64 / 10_000_000.0)
+                .unwrap_or(0.0);
+            let end = tl
+                .EndTime()
+                .map(|t| t.Duration as f64 / 10_000_000.0)
+                .unwrap_or(0.0);
+            // Browsers (e.g. music.youtube.com on Chrome/Edge) only push SMTC Position on seek/play,
+            // so extrapolate elapsed time from LastUpdatedTime while actively Playing!
+            if status == PlaybackStatus::Playing {
+                if let Ok(updated) = tl.LastUpdatedTime() {
+                    if updated.UniversalTime > 0 {
+                        if let Ok(unix_dur) =
+                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        {
+                            let now_ticks = (unix_dur.as_secs() as i64 + 11_644_473_600)
+                                * 10_000_000
+                                + (unix_dur.subsec_nanos() as i64 / 100);
+                            let elapsed =
+                                (now_ticks - updated.UniversalTime) as f64 / 10_000_000.0;
+                            if elapsed > 0.0 && elapsed < 3600.0 {
+                                pos += elapsed;
+                            }
+                        }
+                    }
+                }
+            }
+            let pos = if end > 0.5 {
+                pos.clamp(0.0, end)
+            } else {
+                pos.max(0.0)
+            };
+            (pos, end.max(0.0))
+        })
+        .unwrap_or((0.0, 0.0));
+
+    MediaInfo {
+        title,
+        artist,
+        album,
+        player_name,
+        status,
+        position_secs,
+        duration_secs,
+        art_url: None,
+    }
+}
+
+/// Picks the best active SMTC session across ALL running players & browsers:
+/// 1. First actively Playing meaningful session (so YouTube/Twitch/Kick in a browser wins
+///    even when Spotify is paused in the background!)
+/// 2. Current OS session if meaningful
+/// 3. First Paused meaningful session
+fn pick_best_smtc_session(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+) -> Option<(
+    windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+    MediaInfo,
+)> {
+    let mut fallback: Option<(
+        windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+        MediaInfo,
+    )> = None;
+
+    if let Ok(cur) = mgr.GetCurrentSession() {
+        let info = read_smtc_session_info(&cur);
+        if info.is_meaningful_media() {
+            if info.status == PlaybackStatus::Playing {
+                return Some((cur, info));
+            }
+            fallback = Some((cur, info));
+        }
+    }
+
+    if let Ok(sessions) = mgr.GetSessions() {
+        let count = sessions.Size().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(s) = sessions.GetAt(i) {
+                let info = read_smtc_session_info(&s);
+                if !info.is_meaningful_media() {
+                    continue;
+                }
+                if info.status == PlaybackStatus::Playing {
+                    return Some((s, info));
+                }
+                if fallback.is_none() {
+                    fallback = Some((s, info));
+                }
+            }
+        }
+    }
+
+    fallback
+}
+
+pub fn query_media_info() -> MediaInfo {
+    let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
+        return MediaInfo::default();
+    };
+    let Ok(mgr) = mgr_op.get() else {
+        return MediaInfo::default();
+    };
+    pick_best_smtc_session(&mgr)
+        .map(|(_, info)| info)
+        .unwrap_or_default()
+}
+
+pub fn fetch_media_art_bytes(_art_url: Option<&str>) -> Option<Vec<u8>> {
+    let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .ok()?
+        .get()
+        .ok()?;
+    let (session, _) = pick_best_smtc_session(&mgr)?;
+    let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    read_smtc_thumbnail_bytes(&props)
+}
+
+fn read_smtc_thumbnail_bytes(
+    props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<Vec<u8>> {
+    const MAX_THUMB_BYTES: u64 = 16 * 1024 * 1024;
+    let thumb_ref = props.Thumbnail().ok()?;
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > MAX_THUMB_BYTES {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+
+    let mut out = Vec::with_capacity(size as usize);
+    let mut remaining = size as u32;
+    while remaining > 0 {
+        let loaded = reader.LoadAsync(remaining).ok()?.get().ok()?;
+        if loaded == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; loaded as usize];
+        reader.ReadBytes(&mut chunk).ok()?;
+        out.extend_from_slice(&chunk);
+        remaining -= loaded;
+    }
+    let _ = reader.Close();
+    if out.is_empty() { None } else { Some(out) }
+}
+
+pub fn send_media_command(cmd: MediaCommand) {
+    let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
+        return;
+    };
+    let Ok(mgr) = mgr_op.get() else {
+        return;
+    };
+    let Some((session, _)) = pick_best_smtc_session(&mgr) else {
+        return;
+    };
+    match cmd {
+        MediaCommand::PlayPause => {
+            let _ = session.TryTogglePlayPauseAsync().and_then(|op| op.get());
+        }
+        MediaCommand::Next => {
+            let _ = session.TrySkipNextAsync().and_then(|op| op.get());
+        }
+        MediaCommand::Previous => {
+            let _ = session.TrySkipPreviousAsync().and_then(|op| op.get());
+        }
+        MediaCommand::SeekRelative(delta) => {
+            if let Ok(tl) = session.GetTimelineProperties() {
+                if let Ok(pos) = tl.Position() {
+                    let target = (pos.Duration + (delta * 10_000_000.0) as i64).max(0);
+                    let _ = session
+                        .TryChangePlaybackPositionAsync(target)
+                        .and_then(|op| op.get());
+                }
+            }
+        }
+        MediaCommand::SeekTo(secs) => {
+            let target = (secs.max(0.0) * 10_000_000.0) as i64;
+            let _ = session
+                .TryChangePlaybackPositionAsync(target)
+                .and_then(|op| op.get());
+        }
+    }
+}
+
+fn with_mic_endpoint<F, T>(f: F) -> Option<T>
+where
+    F: FnOnce(&IAudioEndpointVolume) -> Option<T>,
+{
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+        let res = (|| {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
+                .ok()?;
+            let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+            f(&vol)
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+pub fn get_mic_muted() -> Option<bool> {
+    with_mic_endpoint(|vol| unsafe { vol.GetMute().ok().map(|b| b.as_bool()) })
+}
+
+pub fn toggle_mic_mute() -> Option<bool> {
+    with_mic_endpoint(|vol| unsafe {
+        let current = vol.GetMute().ok()?.as_bool();
+        let next = !current;
+        vol.SetMute(BOOL::from(next), std::ptr::null()).ok()?;
+        Some(next)
+    })
+}
+
+pub fn adjust_volume(steps: i32) {
+    let key = if steps > 0 {
+        VK_VOLUME_UP
+    } else if steps < 0 {
+        VK_VOLUME_DOWN
+    } else {
+        return;
+    };
+    for _ in 0..steps.unsigned_abs().min(5) {
+        send_key_chord(&[key]);
+    }
+}
+
+pub fn query_gpu_telemetry() -> GpuTelemetry {
+    if let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = text.lines().next().unwrap_or("");
+            let parts: Vec<&str> = line.trim().split(',').map(|s| s.trim()).collect();
+            if parts.len() >= 5 {
+                return GpuTelemetry {
+                    name: parts[0].to_string(),
+                    usage_pct: parts[1].parse().ok(),
+                    temp_c: parts[2].parse().ok(),
+                    vram_used_mb: parts[3].parse().ok(),
+                    vram_total_mb: parts[4].parse().ok(),
+                };
+            }
+        }
+    }
+    GpuTelemetry {
+        name: "System GPU".into(),
+        ..Default::default()
+    }
+}
+
+pub fn read_clipboard_files() -> Vec<PathBuf> {
+    const CF_HDROP: u32 = 15;
+    let mut paths = Vec::new();
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return paths;
+        }
+        if let Ok(handle) = GetClipboardData(CF_HDROP) {
+            let hdrop = HDROP(handle.0);
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None);
+                if len > 0 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let written = DragQueryFileW(hdrop, i, Some(&mut buf));
+                    if written > 0 {
+                        let s = String::from_utf16_lossy(&buf[..written as usize]);
+                        let pb = PathBuf::from(s);
+                        if pb.exists() {
+                            paths.push(pb);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    paths
+}
+
+pub fn launch_app(command: &str, args: &[String]) -> Result<(), String> {
+    Command::new(command)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch {}: {}", command, e))
+}
+
+pub fn open_path_or_url(target: &str) {
+    let verb = to_wide("open");
+    let file = to_wide(target);
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn send_key_chord(keys: &[VIRTUAL_KEY]) {
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(keys.len() * 2);
+    for &vk in keys {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    for &vk in keys.iter().rev() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
+    match action {
+        SystemAction::OpenStartMenu => {
+            send_key_chord(&[VK_LWIN]);
+            Ok("Toggled Start Menu".into())
+        }
+        SystemAction::ShowDesktop => {
+            send_key_chord(&[VK_LWIN, VK_D]);
+            Ok("Toggled Desktop".into())
+        }
+        SystemAction::OpenTaskManager => {
+            launch_app("taskmgr.exe", &[])?;
+            Ok("Opened Task Manager".into())
+        }
+        SystemAction::LockScreen => {
+            let _ = Command::new("rundll32.exe")
+                .args(["user32.dll,LockWorkStation"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            Ok("Locking Windows...".into())
+        }
+        SystemAction::OpenSystemSettings => {
+            open_path_or_url("ms-settings:");
+            Ok("Opened Windows Settings".into())
+        }
+    }
+}
+
+pub fn set_autostart(enabled: bool) -> Result<String, String> {
+    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let value_name = to_wide("Skar");
+    unsafe {
+        let mut hkey = HKEY::default();
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .ok()
+        .map_err(|e| format!("Registry open failed: {}", e))?;
+
+        let result = if enabled {
+            let exe = std::env::current_exe()
+                .map(|p| format!("\"{}\"", p.display()))
+                .unwrap_or_else(|_| "skar.exe".into());
+            let data = to_wide(&exe);
+            let bytes: &[u8] =
+                std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2);
+            RegSetValueExW(hkey, PCWSTR(value_name.as_ptr()), 0, REG_SZ, Some(bytes))
+                .ok()
+                .map(|_| "Enabled Start with Windows (HKCU Run)".to_string())
+                .map_err(|e| format!("Registry write failed: {}", e))
+        } else {
+            let _ = RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr()));
+            Ok("Disabled Start with Windows".to_string())
+        };
+
+        let _ = RegCloseKey(hkey);
+        result
+    }
+}
+
+pub fn install_app_menu_shortcut() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())?;
+    let script = format!(
+        "$s=(New-Object -COM WScript.Shell).CreateShortcut(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Skar.lnk\");\
+         $s.TargetPath='{}';$s.Description='Skar Dynamic Island HUD';$s.Save()",
+        exe.replace('\'', "''")
+    );
+    let status = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok("Installed Start Menu shortcut (Skar.lnk)".into())
+    } else {
+        Err("Failed to create Start Menu shortcut".into())
+    }
+}

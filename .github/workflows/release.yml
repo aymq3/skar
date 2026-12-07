@@ -1,0 +1,211 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty to use Cargo.toml version."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
+          Copy-Item target/release/skar.exe dist/Skar-Windows-x86_64.exe
+          Copy-Item target/release/skar.exe dist/bundle/skar.exe
+          Copy-Item README.md dist/bundle/README.md
+          Copy-Item LICENSE dist/bundle/LICENSE
+          Copy-Item scripts/install-windows.ps1 dist/bundle/install-windows.ps1
+          Copy-Item scripts/uninstall-windows.ps1 dist/bundle/uninstall-windows.ps1
+          Copy-Item scripts/uninstall-windows.bat dist/bundle/uninstall-windows.bat
+          Copy-Item -Recurse assets/browser-extension dist/bundle/browser-extension
+          Compress-Archive -Path dist/bundle/* -DestinationPath dist/Skar-Windows-x86_64.zip -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist/Skar-Windows-x86_64.exe
+            dist/Skar-Windows-x86_64.zip
+
+  build-linux:
+    name: Build Linux (x86_64 AppImage, .deb, .tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev \
+            libx11-dev \
+            libxrandr-dev \
+            libxcomposite-dev \
+            libxi-dev \
+            libgl1-mesa-dev \
+            libgtk-3-dev \
+            libdbus-1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            file \
+            wget
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Linux tarball
+        run: |
+          mkdir -p dist/skar-linux
+          cp target/release/skar dist/skar-linux/skar
+          chmod +x dist/skar-linux/skar
+          cp README.md LICENSE dist/skar-linux/
+          cp scripts/install-linux.sh dist/skar-linux/
+          cp -r assets/browser-extension dist/skar-linux/
+          tar -czf dist/Skar-Linux-x86_64.tar.gz -C dist/skar-linux .
+
+      - name: Package Linux AppImage
+        run: |
+          mkdir -p Skar.AppDir/usr/bin \
+                   Skar.AppDir/usr/share/applications \
+                   Skar.AppDir/usr/share/icons/hicolor/256x256/apps
+
+          cp target/release/skar Skar.AppDir/usr/bin/skar
+          chmod +x Skar.AppDir/usr/bin/skar
+          cp assets/icons/skar.png Skar.AppDir/usr/share/icons/hicolor/256x256/apps/skar.png
+          cp assets/icons/skar.png Skar.AppDir/skar.png
+
+          cat > Skar.AppDir/skar.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Skar
+          Comment=Lightweight native Dynamic Island-style HUD
+          Exec=skar
+          Icon=skar
+          Categories=Utility;
+          Terminal=false
+          EOF
+          cp Skar.AppDir/skar.desktop Skar.AppDir/usr/share/applications/skar.desktop
+
+          cat > Skar.AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/skar" "$@"
+          EOF
+          chmod +x Skar.AppDir/AppRun
+
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool Skar.AppDir dist/Skar-Linux-x86_64.AppImage
+
+      - name: Package Linux .deb
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          DEB_DIR="dist/deb-pkg"
+          mkdir -p "$DEB_DIR/DEBIAN" \
+                   "$DEB_DIR/usr/bin" \
+                   "$DEB_DIR/usr/share/applications" \
+                   "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
+
+          cp target/release/skar "$DEB_DIR/usr/bin/skar"
+          chmod 755 "$DEB_DIR/usr/bin/skar"
+          cp Skar.AppDir/skar.desktop "$DEB_DIR/usr/share/applications/skar.desktop"
+          cp assets/icons/skar.png "$DEB_DIR/usr/share/icons/hicolor/256x256/apps/skar.png"
+
+          cat > "$DEB_DIR/DEBIAN/control" <<EOF
+          Package: skar
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Skar Contributors
+          Description: Lightweight native Dynamic Island-style HUD for Linux
+           Hover-activated top-center pill/notch HUD with media controls, lyrics,
+           focus timer, clipboard history, Wi-Fi file shelf, and system stats.
+          EOF
+
+          dpkg-deb --build --root-owner-group "$DEB_DIR" dist/Skar-Linux-x86_64.deb
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            dist/Skar-Linux-x86_64.AppImage
+            dist/Skar-Linux-x86_64.deb
+            dist/Skar-Linux-x86_64.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+            echo "name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+            echo "name=v${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "Skar ${{ steps.tag.outputs.name }}"
+          generate_release_notes: true
+          files: release-assets/*
