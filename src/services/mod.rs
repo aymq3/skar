@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod art;
 pub mod clipboard;
 pub mod downloads;
@@ -60,6 +61,12 @@ pub fn start_all(state: AppStateHandle) {
                     }
                     PlatformEvent::NotificationReceived(entry) => {
                         if let Ok(mut st) = ev_state.lock() {
+                            agents::notify_from_os_notification(
+                                &mut st,
+                                &entry.app_name,
+                                &entry.title,
+                                &entry.body,
+                            );
                             st.push_notification(
                                 entry.app_name,
                                 entry.title,
@@ -225,6 +232,7 @@ pub fn start_all(state: AppStateHandle) {
 
     clipboard::spawn_clipboard_watcher(state.clone());
     downloads::spawn_downloads_service(state.clone());
+    agents::spawn_agents_service(state.clone());
     perf::spawn_perf_service(state.clone());
     weather::spawn_weather_service(state.clone());
     focus::spawn_focus_service(state);

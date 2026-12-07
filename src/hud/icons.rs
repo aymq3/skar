@@ -34,6 +34,10 @@ pub enum Icon {
     Search,
     #[allow(dead_code)]
     Palette,
+    Bot,
+    CheckCircle,
+    AlertCircle,
+    Trash,
 }
 
 impl Icon {
@@ -69,6 +73,10 @@ impl Icon {
             Icon::Download => "\u{e0b2}",   // download
             Icon::Search => "\u{e151}",     // search
             Icon::Palette => "\u{e1dd}",    // palette
+            Icon::Bot => "\u{e1bb}",        // bot
+            Icon::CheckCircle => "\u{e07c}", // check-circle
+            Icon::AlertCircle => "\u{e077}", // alert-circle
+            Icon::Trash => "\u{e18e}",      // trash-2
         }
     }
 }

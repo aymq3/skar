@@ -79,6 +79,16 @@ pub fn draw_compact_bar(
     // Show media in the collapsed notch ONLY while actively playing; when paused,
     // return the notch to clean idle slots while keeping the last track in the expanded Media tab.
     let show_compact_media = st.media.has_track() && st.media.status == PlaybackStatus::Playing;
+    let agent_attention = st.config.enabled_tabs.agents
+        && st
+            .agents
+            .iter()
+            .any(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention);
+    let agent_running = st.config.enabled_tabs.agents
+        && st
+            .agents
+            .iter()
+            .any(|a| a.status == crate::services::agents::AgentStatus::Running);
 
     ui.horizontal_centered(|ui| {
         if show_compact_media {
@@ -105,6 +115,9 @@ pub fn draw_compact_bar(
             };
             if st.config.enabled_tabs.notifications && st.unread_notifications > 0 {
                 right_reserve += 12.0;
+            }
+            if agent_attention || agent_running {
+                right_reserve += 18.0;
             }
             if st.focus.running {
                 right_reserve += 58.0;
@@ -192,6 +205,21 @@ pub fn draw_compact_bar(
             if st.config.enabled_tabs.notifications && st.unread_notifications > 0 {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.2, pal.danger);
+            }
+
+            if agent_attention || agent_running {
+                let col = if agent_attention {
+                    pal.warning
+                } else {
+                    pal.accent
+                };
+                let speed = if agent_attention { 4.2 } else { 2.8 };
+                let pulse = (time_secs * speed).sin() * 0.5 + 0.5;
+                let alpha = (145.0 + pulse * 110.0) as u8;
+                let icon_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                paint_icon(ui.painter(), Icon::Bot, r.center(), 11.5, icon_col);
+                ui.ctx().request_repaint_after(Duration::from_millis(90));
             }
 
             if !show_compact_media {

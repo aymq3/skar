@@ -206,6 +206,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "downloads browser files tab module",
     },
     SettingMeta {
+        id: "tab_agents",
+        title: "AI Agents",
+        section: SettingsSection::Tabs,
+        keywords: "ai agents claude codex gemini opencode aider cursor windsurf copilot cline goose t3code antigravity agy harness status tab module",
+    },
+    SettingMeta {
         id: "tab_notifications",
         title: "Notifications",
         section: SettingsSection::Tabs,
@@ -1718,7 +1724,7 @@ fn draw_tabs(
             }
             ui.label(
                 RichText::new(format!(
-                    "{}/8 active",
+                    "{}/9 active",
                     st.config.enabled_tabs.enabled_count()
                 ))
                 .size(11.5)
@@ -1810,6 +1816,17 @@ fn draw_tabs(
         "Downloads",
         "Live browser downloads & recent files",
         &mut st.config.enabled_tabs.downloads,
+    );
+    hairline(ui, pal);
+    changed |= tab_row(
+        ui,
+        pal,
+        highlight,
+        "tab_agents",
+        Icon::Bot,
+        "AI Agents",
+        "Live status for Claude Code, Codex, Gemini, Antigravity, T3 Code & more",
+        &mut st.config.enabled_tabs.agents,
     );
     hairline(ui, pal);
     changed |= tab_row(

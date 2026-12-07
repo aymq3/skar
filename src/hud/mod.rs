@@ -1,3 +1,4 @@
+pub mod agents_tab;
 pub mod clipboard_tab;
 pub mod compact;
 pub mod downloads_tab;
@@ -217,6 +218,7 @@ impl eframe::App for SkarApp {
             HudTab::Focus => 196.0f32,
             HudTab::Launcher => 206.0f32,
             HudTab::Downloads => 208.0f32,
+            HudTab::Agents => 212.0f32,
             HudTab::Notifications => 212.0f32,
             HudTab::Settings => 196.0f32,
         };
@@ -910,8 +912,23 @@ impl SkarApp {
 
         // Top Icon-Only Segmented Bar (hide tab switcher icons when only 1 tab is enabled!)
         let show_tab_icons = st.config.enabled_tabs.enabled_count() > 1;
+        let tab_spacing = if st.config.enabled_tabs.enabled_count() >= 9 {
+            2.0
+        } else {
+            3.0
+        };
+        let agent_attention = st
+            .agents
+            .iter()
+            .filter(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention)
+            .count();
+        let agent_running = st
+            .agents
+            .iter()
+            .filter(|a| a.status == crate::services::agents::AgentStatus::Running)
+            .count();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = tab_spacing;
             if show_tab_icons {
                 for (tab, icon) in [
                     (HudTab::Media, icons::Icon::Music),
@@ -921,16 +938,23 @@ impl SkarApp {
                     (HudTab::Focus, icons::Icon::Timer),
                     (HudTab::Launcher, icons::Icon::Grid),
                     (HudTab::Downloads, icons::Icon::Download),
+                    (HudTab::Agents, icons::Icon::Bot),
                     (HudTab::Notifications, icons::Icon::Bell),
                 ] {
                     if !st.config.enabled_tabs.is_enabled(tab) {
                         continue;
                     }
                     let active = self.active_tab == tab;
-                    let badge = if tab == HudTab::Notifications {
-                        st.unread_notifications
-                    } else {
-                        0
+                    let badge = match tab {
+                        HudTab::Notifications => st.unread_notifications,
+                        HudTab::Agents => {
+                            if agent_attention > 0 {
+                                agent_attention
+                            } else {
+                                agent_running
+                            }
+                        }
+                        _ => 0,
                     };
                     if widgets::icon_tab(ui, icon, active, badge, tab.label(), pal).clicked() {
                         self.active_tab = tab;
@@ -1097,6 +1121,7 @@ impl SkarApp {
                 launcher_tab::draw_launcher_tab(ui, st, &mut self.launcher_ui, pal)
             }
             HudTab::Downloads => downloads_tab::draw_downloads_tab(ui, st, pal),
+            HudTab::Agents => agents_tab::draw_agents_tab(ui, st, pal),
             HudTab::Notifications => notifications_tab::draw_notifications_tab(ui, st, pal),
             HudTab::Settings => settings_tab::draw_settings_tab(ui, st, pal),
         }

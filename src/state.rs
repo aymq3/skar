@@ -16,13 +16,14 @@ pub enum HudTab {
     Focus,
     Launcher,
     Downloads,
+    Agents,
     Notifications,
     Settings,
 }
 
 impl HudTab {
     #[allow(dead_code)]
-    pub const ALL: [HudTab; 9] = [
+    pub const ALL: [HudTab; 10] = [
         HudTab::Media,
         HudTab::Shelf,
         HudTab::Clipboard,
@@ -30,6 +31,7 @@ impl HudTab {
         HudTab::Focus,
         HudTab::Launcher,
         HudTab::Downloads,
+        HudTab::Agents,
         HudTab::Notifications,
         HudTab::Settings,
     ];
@@ -43,6 +45,7 @@ impl HudTab {
             HudTab::Focus => "Focus",
             HudTab::Launcher => "Apps",
             HudTab::Downloads => "Downloads",
+            HudTab::Agents => "Agents",
             HudTab::Notifications => "Alerts",
             HudTab::Settings => "Style",
         }
@@ -283,6 +286,7 @@ pub struct SharedState {
     pub lyrics: LyricsState,
     pub shelf_files: Vec<ShelfFile>,
     pub downloads: Vec<crate::services::downloads::DownloadItem>,
+    pub agents: Vec<crate::services::agents::AgentEntry>,
     pub wifi_share: WifiShareState,
     pub clipboard: Vec<ClipboardItem>,
     pub mic_call: MicCallState,
@@ -312,6 +316,7 @@ impl SharedState {
             lyrics: LyricsState::default(),
             shelf_files: Vec::new(),
             downloads: Vec::new(),
+            agents: Vec::new(),
             wifi_share: WifiShareState::default(),
             clipboard: Vec::new(),
             mic_call: MicCallState::default(),

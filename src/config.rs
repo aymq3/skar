@@ -213,6 +213,8 @@ pub struct EnabledTabs {
     #[serde(default = "default_true")]
     pub downloads: bool,
     #[serde(default = "default_true")]
+    pub agents: bool,
+    #[serde(default = "default_true")]
     pub notifications: bool,
 }
 
@@ -226,6 +228,7 @@ impl Default for EnabledTabs {
             focus: true,
             launcher: true,
             downloads: true,
+            agents: true,
             notifications: true,
         }
     }
@@ -241,6 +244,7 @@ impl EnabledTabs {
             crate::state::HudTab::Focus => self.focus,
             crate::state::HudTab::Launcher => self.launcher,
             crate::state::HudTab::Downloads => self.downloads,
+            crate::state::HudTab::Agents => self.agents,
             crate::state::HudTab::Notifications => self.notifications,
             crate::state::HudTab::Settings => false,
         }
@@ -255,6 +259,7 @@ impl EnabledTabs {
             crate::state::HudTab::Focus,
             crate::state::HudTab::Launcher,
             crate::state::HudTab::Downloads,
+            crate::state::HudTab::Agents,
             crate::state::HudTab::Notifications,
         ]
         .into_iter()
@@ -262,7 +267,7 @@ impl EnabledTabs {
     }
 
     pub fn all_enabled(&self) -> bool {
-        self.enabled_count() == 8
+        self.enabled_count() == 9
     }
 
     pub fn enabled_count(&self) -> usize {
@@ -274,6 +279,7 @@ impl EnabledTabs {
             self.focus,
             self.launcher,
             self.downloads,
+            self.agents,
             self.notifications,
         ]
         .into_iter()
