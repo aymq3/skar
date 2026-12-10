@@ -9,8 +9,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
+
+static SENSITIVE_TEXT_FINGERPRINT: Mutex<Option<String>> = Mutex::new(None);
 
 fn history_file() -> PathBuf {
     data_dir().join("clipboard_history.json")
@@ -41,6 +44,35 @@ fn hash_bytes(data: &[u8]) -> String {
     let mut h = DefaultHasher::new();
     data.hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+pub fn copy_sensitive_text(clipboard: &mut Clipboard, text: &str) -> Result<(), String> {
+    let mut fingerprint = SENSITIVE_TEXT_FINGERPRINT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let write = clipboard.set();
+    #[cfg(target_os = "windows")]
+    let write = arboard::SetExtWindows::exclude_from_monitoring(write);
+    #[cfg(target_os = "linux")]
+    let write = arboard::SetExtLinux::exclude_from_history(write);
+    write.text(text).map_err(|error| error.to_string())?;
+    *fingerprint = Some(format!("txt:{}", hash_bytes(text.trim().as_bytes())));
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn system_excluded_from_history() -> bool {
+    use std::sync::OnceLock;
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+
+    static EXCLUSION_FORMAT: OnceLock<u32> = OnceLock::new();
+    let format = *EXCLUSION_FORMAT.get_or_init(|| unsafe {
+        RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
+    });
+    format != 0 && unsafe { IsClipboardFormatAvailable(format).is_ok() }
 }
 
 pub fn copy_item_to_clipboard(item: &ClipboardItem) -> Result<(), String> {
@@ -91,6 +123,11 @@ pub fn spawn_clipboard_watcher(state: AppStateHandle) {
 
             loop {
                 thread::sleep(Duration::from_millis(750));
+
+                #[cfg(target_os = "windows")]
+                if system_excluded_from_history() {
+                    continue;
+                }
 
                 // 1. Check copied files first
                 let files = platform::read_clipboard_files();
@@ -144,6 +181,14 @@ pub fn spawn_clipboard_watcher(state: AppStateHandle) {
                         let fp = format!("txt:{}", hash_bytes(trimmed.as_bytes()));
                         if fp != last_fp {
                             last_fp = fp.clone();
+                            if SENSITIVE_TEXT_FINGERPRINT
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_ref()
+                                == Some(&fp)
+                            {
+                                continue;
+                            }
                             let is_link = (trimmed.starts_with("http://")
                                 || trimmed.starts_with("https://"))
                                 && !trimmed.contains(char::is_whitespace);

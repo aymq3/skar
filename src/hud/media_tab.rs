@@ -41,6 +41,16 @@ fn draw_player_column(
     playing: bool,
     play_k: f32,
 ) {
+    let position = st.media_position_secs();
+    let track_key = st.media.track_key();
+    let estimated_duration = st.media.duration_secs <= 0.5;
+    let duration = if !estimated_duration {
+        Some(st.media.duration_secs)
+    } else if st.lyrics.track_key == track_key {
+        st.lyrics.duration_secs.filter(|&seconds| position <= seconds + 2.0)
+    } else {
+        None
+    };
     let left_resp = ui.vertical(|ui| {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -105,11 +115,11 @@ fn draw_player_column(
             // Draggable sine-wave scrubber (click OR drag to seek + hover timestamp tooltip!)
             let (hit_rect, bar_resp) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width() - 6.0, 14.0),
-                egui::Sense::click_and_drag(),
+                if duration.is_some() { egui::Sense::click_and_drag() } else { egui::Sense::hover() },
             );
-            let drag_id = ui.id().with("scrubber_drag_frac");
+            let drag_id = ui.id().with((&track_key, "scrubber_drag_frac"));
             let mut drag_frac: Option<f64> = ui.data(|d| d.get_temp(drag_id));
-            if st.media.duration_secs > 0.5 {
+            if let Some(duration) = duration {
                 if bar_resp.dragged() {
                     if let Some(pos) = bar_resp.interact_pointer_pos() {
                         let f = ((pos.x - hit_rect.min.x) / hit_rect.width().max(1.0))
@@ -120,35 +130,19 @@ fn draw_player_column(
                 } else if bar_resp.drag_stopped() {
                     if let Some(f) = drag_frac.take() {
                         ui.data_mut(|d| d.remove::<f64>(drag_id));
-                        let delta = f * st.media.duration_secs - st.media.position_secs;
-                        std::thread::spawn(move || {
-                            platform::send_media_command(MediaCommand::SeekRelative(delta));
-                        });
-                        st.media.position_secs = (f * st.media.duration_secs)
-                            .clamp(0.0, st.media.duration_secs);
+                        seek_to(st, f * duration);
                     }
                 } else if bar_resp.clicked() {
                     if let Some(pos) = bar_resp.interact_pointer_pos() {
                         let f = ((pos.x - hit_rect.min.x) / hit_rect.width().max(1.0))
                             .clamp(0.0, 1.0) as f64;
-                        let delta = f * st.media.duration_secs - st.media.position_secs;
-                        std::thread::spawn(move || {
-                            platform::send_media_command(MediaCommand::SeekRelative(delta));
-                        });
-                        st.media.position_secs = (f * st.media.duration_secs)
-                            .clamp(0.0, st.media.duration_secs);
+                        seek_to(st, f * duration);
                     }
                 }
             }
 
-            let shown_pos = drag_frac
-                .map(|f| f * st.media.duration_secs)
-                .unwrap_or(st.media.position_secs);
-            let frac = if st.media.duration_secs > 0.5 {
-                (shown_pos / st.media.duration_secs).clamp(0.0, 1.0) as f32
-            } else {
-                0.0
-            };
+            let shown_pos = drag_frac.zip(duration).map_or_else(|| st.media_position_secs(), |(f, secs)| f * secs);
+            let frac = duration.map_or(0.0, |secs| (shown_pos / secs).clamp(0.0, 1.0) as f32);
             let p = ui.painter();
             let mid_y = hit_rect.center().y;
             let split_x = hit_rect.min.x + hit_rect.width() * frac;
@@ -190,14 +184,16 @@ fn draw_player_column(
                 Pos2::new(split_x.clamp(hit_rect.min.x + 2.0, hit_rect.max.x - 2.0), mid_y),
                 Vec2::new(thumb_w, thumb_h),
             );
-            p.rect_filled(thumb, CornerRadius::same(2), pal.text_primary);
+            if duration.is_some() {
+                p.rect_filled(thumb, CornerRadius::same(2), pal.text_primary);
+            }
 
             // Hover timestamp preview
-            if bar_resp.hovered() && st.media.duration_secs > 0.5 {
+            if let Some(secs) = duration {
                 if let Some(pos) = bar_resp.hover_pos() {
                     let hf = ((pos.x - hit_rect.min.x) / hit_rect.width().max(1.0))
                         .clamp(0.0, 1.0) as f64;
-                    bar_resp.on_hover_text(fmt_time(hf * st.media.duration_secs));
+                    bar_resp.on_hover_text(fmt_time(hf * secs));
                 }
             }
 
@@ -212,7 +208,10 @@ fn draw_player_column(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(fmt_time(st.media.duration_secs))
+                        RichText::new(duration.map_or_else(|| "—".to_owned(), |secs| {
+                            let time = fmt_time(secs.round());
+                            if estimated_duration { format!("≈{time}") } else { time }
+                        }))
                             .size(9.0)
                             .monospace()
                             .color(pal.text_secondary),
@@ -287,6 +286,9 @@ fn draw_lyrics_column(
     state_handle: &AppStateHandle,
     pal: &ThemePalette,
 ) {
+        let track_key = st.media.track_key();
+        let matching_lyrics = st.lyrics.track_key == track_key;
+        let position = st.media_position_secs();
         // Right: Clickable Synced Lyrics floating directly on the backlit dark canvas
         ui.vertical(|ui| {
             let rect = ui.available_rect_before_wrap();
@@ -331,7 +333,7 @@ fn draw_lyrics_column(
             });
             ui.add_space(3.0);
 
-            if st.lyrics.loading {
+            if st.media.has_track() && (!matching_lyrics || st.lyrics.loading) {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.label(
@@ -340,9 +342,9 @@ fn draw_lyrics_column(
                             .color(pal.text_secondary),
                     );
                 });
-            } else if !st.lyrics.synced_lines.is_empty() {
-                let active = st.lyrics.active_line_index(st.media.position_secs);
-                let prev_id = ui.id().with("lyrics_last_active");
+            } else if matching_lyrics && !st.lyrics.synced_lines.is_empty() {
+                let active = st.lyrics.active_line_index(position);
+                let prev_id = ui.id().with((&track_key, "lyrics_last_active"));
                 let prev_active: Option<usize> = ui.data(|d| d.get_temp(prev_id));
                 let active_changed = active != prev_active;
                 if active_changed {
@@ -350,7 +352,9 @@ fn draw_lyrics_column(
                         ui.data_mut(|d| d.insert_temp(prev_id, a));
                     }
                 }
+                let mut requested_seek = None;
                 ScrollArea::vertical()
+                    .id_salt(&track_key)
                     .max_height(112.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -419,13 +423,7 @@ fn draw_lyrics_column(
                                             .layout(line.text.clone(), font, text_col, wrap_w);
                                     ui.painter().galley(rect.min, galley, text_col);
                                     if resp.clicked() {
-                                        let target_secs = line.time_secs.max(0.0);
-                                        std::thread::spawn(move || {
-                                            platform::send_media_command(
-                                                MediaCommand::SeekTo(target_secs),
-                                            );
-                                        });
-                                        st.media.position_secs = target_secs;
+                                        requested_seek = Some(line.time_secs.max(0.0));
                                     }
                                     if is_active && active_changed {
                                         resp.scroll_to_me(Some(egui::Align::Center));
@@ -434,7 +432,10 @@ fn draw_lyrics_column(
                                 }
                             });
                     });
-            } else if let Some(plain) = &st.lyrics.plain_lyrics {
+                if let Some(target) = requested_seek {
+                    seek_to(st, target);
+                }
+            } else if let Some(plain) = st.lyrics.plain_lyrics.as_ref().filter(|_| matching_lyrics) {
                 ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
                     ui.label(RichText::new(plain).size(10.5).color(pal.text_primary));
                 });
@@ -450,6 +451,11 @@ fn draw_lyrics_column(
                 });
             }
         });
+}
+
+fn seek_to(st: &mut SharedState, target: f64) {
+    st.start_media_seek(target);
+    std::thread::spawn(move || platform::send_media_command(MediaCommand::SeekTo(target)));
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {

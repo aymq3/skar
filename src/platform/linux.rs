@@ -771,7 +771,7 @@ pub fn query_media_info() -> MediaInfo {
                     "Paused" => PlaybackStatus::Paused,
                     _ => PlaybackStatus::Stopped,
                 };
-                let pos_us: f64 = parts[5].trim().parse().unwrap_or(0.0);
+                let pos_us = parts[5].trim().parse::<f64>().ok();
                 let len_us: f64 = parts[6].trim().parse().unwrap_or(0.0);
                 let art = parts
                     .get(7)
@@ -783,7 +783,9 @@ pub fn query_media_info() -> MediaInfo {
                     title: parts[2].trim().to_string(),
                     artist: parts[3].trim().to_string(),
                     album: parts[4].trim().to_string(),
-                    position_secs: pos_us / 1_000_000.0,
+                    position_secs: pos_us.unwrap_or(0.0) / 1_000_000.0,
+                    timeline_missing: pos_us.is_none(),
+                    timeline_anchor: None,
                     duration_secs: len_us / 1_000_000.0,
                     art_url: art,
                 };
@@ -936,8 +938,7 @@ fn query_single_mpris_bus(bus: &str) -> Option<MediaInfo> {
         .and_then(|o| {
             let s = String::from_utf8_lossy(&o.stdout);
             parse_gdbus_int64(&s).map(|us| us as f64 / 1_000_000.0)
-        })
-        .unwrap_or(0.0);
+        });
 
     Some(MediaInfo {
         title,
@@ -945,7 +946,9 @@ fn query_single_mpris_bus(bus: &str) -> Option<MediaInfo> {
         album,
         player_name,
         status,
-        position_secs,
+        position_secs: position_secs.unwrap_or(0.0),
+        timeline_missing: position_secs.is_none(),
+        timeline_anchor: None,
         duration_secs,
         art_url,
     })

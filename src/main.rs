@@ -7,24 +7,32 @@ mod services;
 mod state;
 mod theme;
 
-use crate::config::{AppConfig, HudShape};
+use crate::config::AppConfig;
 use crate::hud::{SkarApp, WINDOW_TITLE};
 use crate::state::SharedState;
-use egui::{Pos2, Vec2, ViewportBuilder, WindowLevel};
+use egui::{Pos2, ViewportBuilder, WindowLevel};
 use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result<()> {
     let config = AppConfig::load();
-    let monitor = platform::get_primary_monitor();
-
-    let init_w = 232.0f32;
-    let init_h = 44.0f32;
-    let init_x = monitor.x as f32 + (monitor.width as f32 - init_w) * 0.5;
-    let init_y = monitor.y as f32
-        + match config.shape {
-            HudShape::Notch => 0.0,
-            HudShape::FloatingIsland => config.top_offset_px,
+    #[cfg(target_os = "windows")]
+    let initial_size = crate::hud::WINDOW_CANVAS_SIZE;
+    #[cfg(not(target_os = "windows"))]
+    let initial_size = egui::Vec2::new(232.0, 44.0);
+    // eframe creates the Windows HWND hidden. Start on the primary display so
+    // its DPI is known when the first update positions the measured window.
+    #[cfg(target_os = "windows")]
+    let init_position = Pos2::ZERO;
+    #[cfg(not(target_os = "windows"))]
+    let init_position = {
+        let monitor = platform::get_primary_monitor();
+        let x = monitor.x as f32 + (monitor.width as f32 - initial_size.x) * 0.5;
+        let y = monitor.y as f32 + match config.shape {
+            crate::config::HudShape::Notch => 0.0,
+            crate::config::HudShape::FloatingIsland => config.top_offset_px,
         };
+        Pos2::new(x, y)
+    };
 
     let state = Arc::new(Mutex::new(SharedState::new(config)));
     services::start_all(state.clone());
@@ -44,8 +52,8 @@ fn main() -> eframe::Result<()> {
         .with_window_level(WindowLevel::AlwaysOnTop)
         .with_taskbar(false)
         .with_resizable(false)
-        .with_inner_size(Vec2::new(init_w, init_h))
-        .with_position(Pos2::new(init_x, init_y));
+        .with_inner_size(initial_size)
+        .with_position(init_position);
 
     let options = eframe::NativeOptions {
         viewport,
@@ -60,7 +68,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             install_modern_fonts(&cc.egui_ctx);
-            Ok(Box::new(SkarApp::new(state)))
+            Ok(Box::new(SkarApp::new(state, &cc.egui_ctx)))
         }),
     )
 }

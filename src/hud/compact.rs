@@ -218,7 +218,7 @@ pub fn draw_compact_bar(
                 let alpha = (145.0 + pulse * 110.0) as u8;
                 let icon_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha);
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                paint_icon(ui.painter(), Icon::Bot, r.center(), 11.5, icon_col);
+                paint_icon(ui.painter(), Icon::Terminal, r.center(), 11.5, icon_col);
                 ui.ctx().request_repaint_after(Duration::from_millis(90));
             }
 

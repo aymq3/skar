@@ -409,54 +409,36 @@ impl ThemePalette {
             painter.add(shadow.as_shape(rect, cr));
         }
 
-        // 1. Main shell base fill + seamless concave ears
+        // Keep the glass rim and tinted surface when desktop capture fails.
         if theme == ThemeKind::LiquidGlass {
+            let fallback_tint = Color32::from_rgba_unmultiplied(21, 22, 25, 224);
             if let Some((tex, uv)) = glass_backdrop {
                 painter.add(Shape::Rect(
                     egui::epaint::RectShape::filled(rect, cr, Color32::WHITE)
                         .with_texture(tex.id(), uv),
                 ));
-                // Subtle GPU Fresnel rim highlight
-                match shape {
-                    HudShape::FloatingIsland => {
-                        painter.rect_stroke(
-                            rect.shrink(0.5),
-                            cr,
-                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 52)),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    HudShape::Notch => {
-                        paint_concave_ear(
-                            painter,
-                            Pos2::new(rect.min.x, rect.min.y),
-                            ear_r,
-                            true,
-                            Color32::WHITE,
-                            Some((tex.id(), rect, uv)),
-                        );
-                        paint_concave_ear(
-                            painter,
-                            Pos2::new(rect.max.x, rect.min.y),
-                            ear_r,
-                            false,
-                            Color32::WHITE,
-                            Some((tex.id(), rect, uv)),
-                        );
-                        paint_notch_silhouette_stroke(
-                            painter,
-                            rect,
-                            ear_r,
-                            cr.sw as f32,
-                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 48)),
-                        );
-                    }
-                }
             } else {
-                painter.rect_filled(rect, cr, self.bg);
-                if shape == HudShape::Notch {
-                    paint_concave_ear(painter, Pos2::new(rect.min.x, rect.min.y), ear_r, true, self.bg, None);
-                    paint_concave_ear(painter, Pos2::new(rect.max.x, rect.min.y), ear_r, false, self.bg, None);
+                painter.rect_filled(rect, cr, fallback_tint);
+            }
+            let rim = Stroke::new(1.0_f32, Color32::from_white_alpha(52));
+            match shape {
+                HudShape::FloatingIsland => {
+                    painter.rect_stroke(rect.shrink(0.5), cr, rim, StrokeKind::Inside);
+                }
+                HudShape::Notch => {
+                    let ear_texture = glass_backdrop.map(|(tex, uv)| (tex.id(), rect, uv));
+                    let ear_color = if ear_texture.is_some() {
+                        Color32::WHITE
+                    } else {
+                        fallback_tint
+                    };
+                    paint_concave_ear(
+                        painter, Pos2::new(rect.min.x, rect.min.y), ear_r, true, ear_color, ear_texture,
+                    );
+                    paint_concave_ear(
+                        painter, Pos2::new(rect.max.x, rect.min.y), ear_r, false, ear_color, ear_texture,
+                    );
+                    paint_notch_silhouette_stroke(painter, rect, ear_r, cr.sw as f32, rim);
                 }
             }
         } else {
@@ -704,9 +686,7 @@ fn paint_concave_ear(
     painter.add(Shape::mesh(mesh));
 }
 
-/// Ultra-fast frosted Liquid Glass backdrop processor covering the full expanded HUD region.
-/// Runs on a tiny 160x88 buffer (<1.5ms CPU) while the GPU performs 1:1 sub-rect UV cropping,
-/// smooth bilinear upscaling, and 60fps spring animation with ZERO stretching or shrinking!
+/// Downsample, frost and tint a captured desktop region before uploading it.
 pub fn build_liquid_glass_texture(
     src_w: u32,
     src_h: u32,
@@ -720,34 +700,34 @@ pub fn build_liquid_glass_texture(
     {
         return None;
     }
-    let img = image::RgbaImage::from_raw(src_w, src_h, src_rgba.to_vec())?;
-    let out_w = src_w.clamp(80, 168);
-    let out_h = ((out_w as f32 * src_h as f32 / src_w.max(1) as f32).round() as u32).clamp(24, 96);
+    let img = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(src_w, src_h, src_rgba)?;
+    let scale = (240.0 / src_w as f32).min(144.0 / src_h as f32).min(1.0);
+    let out_w = (src_w as f32 * scale).round().max(1.0) as u32;
+    let out_h = (src_h as f32 * scale).round().max(1.0) as u32;
     let mut small =
         image::imageops::resize(&img, out_w, out_h, image::imageops::FilterType::Triangle);
 
-    let sigma = (frost_pct.clamp(0.0, 100.0) / 100.0) * 9.0;
+    let sigma = (frost_pct.clamp(0.0, 100.0) / 100.0) * 12.0;
     if sigma >= 0.25 {
         small = image::imageops::blur(&small, sigma);
     }
 
-    let op = (opacity_pct.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0);
+    let op = opacity_pct.clamp(0.0, 100.0) / 100.0;
     let mut out = small.into_raw();
-    for px in out.as_chunks_mut::<4>().0 {
-        let mut r = px[0] as f32;
-        let mut g = px[1] as f32;
-        let mut b = px[2] as f32;
-        // Gentle neutral vibrance lift
+    for (index, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let r = px[0] as f32;
+        let g = px[1] as f32;
+        let b = px[2] as f32;
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        r = lum + (r - lum) * 1.12;
-        g = lum + (g - lum) * 1.12;
-        b = lum + (b - lum) * 1.12;
-        // User-controlled charcoal tint + adaptive readability over bright white pages
-        let lum_n = (lum / 255.0).clamp(0.0, 1.0);
-        let scrim = (0.08 + op * 0.62 + lum_n * 0.24).clamp(0.06, 0.88);
-        px[0] = (r * (1.0 - scrim) + 16.0 * scrim).clamp(0.0, 255.0) as u8;
-        px[1] = (g * (1.0 - scrim) + 16.0 * scrim).clamp(0.0, 255.0) as u8;
-        px[2] = (b * (1.0 - scrim) + 18.0 * scrim).clamp(0.0, 255.0) as u8;
+        let scrim = (0.15 + op * 0.38 + lum / 255.0 * 0.48).min(0.92);
+        // Stable, low-contrast grain gives the blur a matte finish.
+        let seed = index as u32;
+        let grain = (((seed ^ (seed >> 7)).wrapping_mul(0x9e37_79b9) >> 29) as f32 - 3.5) * 0.5;
+        for (channel, tint) in px[..3].iter_mut().zip([16.0, 17.0, 20.0]) {
+            let source = lum + (*channel as f32 - lum) * 0.90;
+            *channel = (source * (1.0 - scrim) + tint * scrim + grain)
+                .clamp(0.0, 255.0) as u8;
+        }
         px[3] = 255;
     }
 

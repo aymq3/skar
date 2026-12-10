@@ -3,11 +3,13 @@ use egui::{Color32, FontFamily, FontId, Painter, Pos2};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Music,
+    AudioWaveform,
     Folder,
     Clipboard,
-    Activity,
     Timer,
     Grid,
+    Dashboard,
+    Terminal,
     Bell,
     Sliders,
     Mic,
@@ -32,9 +34,9 @@ pub enum Icon {
     Island,
     Download,
     Search,
+    ScanSearch,
     #[allow(dead_code)]
     Palette,
-    Bot,
     CheckCircle,
     AlertCircle,
     Trash,
@@ -45,11 +47,13 @@ impl Icon {
     fn glyph(self) -> &'static str {
         match self {
             Icon::Music => "\u{e122}",      // music
+            Icon::AudioWaveform => "\u{e55b}", // audio-waveform
             Icon::Folder => "\u{e0d7}",     // folder
             Icon::Clipboard => "\u{e085}",  // clipboard
-            Icon::Activity => "\u{e038}",   // activity
             Icon::Timer => "\u{e1e0}",      // timer
             Icon::Grid => "\u{e0ff}",       // layout-grid
+            Icon::Dashboard => "\u{e1c1}",  // layout-dashboard
+            Icon::Terminal => "\u{e181}",   // terminal
             Icon::Bell => "\u{e059}",       // bell
             Icon::Sliders => "\u{e29a}",    // sliders-horizontal
             Icon::Mic => "\u{e118}",        // mic
@@ -72,8 +76,8 @@ impl Icon {
             Icon::Island => "\u{e17e}",     // tablet
             Icon::Download => "\u{e0b2}",   // download
             Icon::Search => "\u{e151}",     // search
+            Icon::ScanSearch => "\u{e537}", // scan-search
             Icon::Palette => "\u{e1dd}",    // palette
-            Icon::Bot => "\u{e1bb}",        // bot
             Icon::CheckCircle => "\u{e07c}", // check-circle
             Icon::AlertCircle => "\u{e077}", // alert-circle
             Icon::Trash => "\u{e18e}",      // trash-2

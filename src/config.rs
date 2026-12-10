@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,95 +197,175 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "StoredEnabledTabs")]
 pub struct EnabledTabs {
-    #[serde(default = "default_true")]
     pub media: bool,
-    #[serde(default = "default_true")]
     pub shelf: bool,
-    #[serde(default = "default_true")]
     pub clipboard: bool,
-    #[serde(default = "default_true")]
-    pub perf: bool,
-    #[serde(default = "default_true")]
-    pub focus: bool,
-    #[serde(default = "default_true")]
+    pub widgets: bool,
     pub launcher: bool,
-    #[serde(default = "default_true")]
     pub downloads: bool,
-    #[serde(default = "default_true")]
     pub agents: bool,
-    #[serde(default = "default_true")]
     pub notifications: bool,
+    pub identify_song: bool,
 }
 
-impl Default for EnabledTabs {
-    fn default() -> Self {
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredEnabledTabs {
+    media: Option<bool>,
+    shelf: Option<bool>,
+    clipboard: Option<bool>,
+    widgets: Option<bool>,
+    perf: Option<bool>,
+    focus: Option<bool>,
+    launcher: Option<bool>,
+    downloads: Option<bool>,
+    agents: Option<bool>,
+    notifications: Option<bool>,
+    identify_song: Option<bool>,
+}
+
+impl From<StoredEnabledTabs> for EnabledTabs {
+    fn from(stored: StoredEnabledTabs) -> Self {
         Self {
-            media: true,
-            shelf: true,
-            clipboard: true,
-            perf: true,
-            focus: true,
-            launcher: true,
-            downloads: true,
-            agents: true,
-            notifications: true,
+            media: stored.media.unwrap_or(true),
+            shelf: stored.shelf.unwrap_or(true),
+            clipboard: stored.clipboard.unwrap_or(true),
+            widgets: stored
+                .widgets
+                .unwrap_or_else(|| stored.perf.unwrap_or(true) || stored.focus.unwrap_or(true)),
+            launcher: stored.launcher.unwrap_or(true),
+            downloads: stored.downloads.unwrap_or(true),
+            agents: stored.agents.unwrap_or(true),
+            notifications: stored.notifications.unwrap_or(true),
+            identify_song: stored.identify_song.unwrap_or(true),
         }
     }
 }
 
+impl Default for EnabledTabs {
+    fn default() -> Self {
+        StoredEnabledTabs::default().into()
+    }
+}
+
 impl EnabledTabs {
+    pub const COUNT: usize = 8 + cfg!(target_os = "windows") as usize;
+
     pub fn is_enabled(&self, tab: crate::state::HudTab) -> bool {
         match tab {
             crate::state::HudTab::Media => self.media,
             crate::state::HudTab::Shelf => self.shelf,
             crate::state::HudTab::Clipboard => self.clipboard,
-            crate::state::HudTab::Perf => self.perf,
-            crate::state::HudTab::Focus => self.focus,
+            crate::state::HudTab::Widgets => self.widgets,
             crate::state::HudTab::Launcher => self.launcher,
             crate::state::HudTab::Downloads => self.downloads,
             crate::state::HudTab::Agents => self.agents,
             crate::state::HudTab::Notifications => self.notifications,
+            crate::state::HudTab::IdentifySong => cfg!(target_os = "windows") && self.identify_song,
             crate::state::HudTab::Settings => false,
         }
     }
 
     pub fn first_enabled(&self) -> Option<crate::state::HudTab> {
-        [
-            crate::state::HudTab::Media,
-            crate::state::HudTab::Shelf,
-            crate::state::HudTab::Clipboard,
-            crate::state::HudTab::Perf,
-            crate::state::HudTab::Focus,
-            crate::state::HudTab::Launcher,
-            crate::state::HudTab::Downloads,
-            crate::state::HudTab::Agents,
-            crate::state::HudTab::Notifications,
-        ]
-        .into_iter()
-        .find(|&t| self.is_enabled(t))
+        crate::state::HudTab::ALL
+            .into_iter()
+            .find(|&tab| self.is_enabled(tab))
     }
 
     pub fn all_enabled(&self) -> bool {
-        self.enabled_count() == 9
+        self.enabled_count() == Self::COUNT
     }
 
     pub fn enabled_count(&self) -> usize {
-        [
-            self.media,
-            self.shelf,
-            self.clipboard,
-            self.perf,
-            self.focus,
-            self.launcher,
-            self.downloads,
-            self.agents,
-            self.notifications,
-        ]
-        .into_iter()
-        .filter(|&b| b)
-        .count()
+        crate::state::HudTab::ALL
+            .into_iter()
+            .filter(|&tab| self.is_enabled(tab))
+            .count()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetKind {
+    Performance,
+    Calculator,
+    Ping,
+    FocusTimer,
+    Clock,
+    WorldClock,
+    Weather,
+    Todo,
+    Photos,
+    Batteries,
+    CallTimer,
+}
+
+impl WidgetKind {
+    pub const ALL: [Self; 11] = [
+        Self::Clock,
+        Self::WorldClock,
+        Self::Weather,
+        Self::Todo,
+        Self::Photos,
+        Self::Batteries,
+        Self::FocusTimer,
+        Self::CallTimer,
+        Self::Performance,
+        Self::Calculator,
+        Self::Ping,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "PC stats",
+            Self::Calculator => "Calculator",
+            Self::Ping => "Ping",
+            Self::FocusTimer => "Focus timer",
+            Self::CallTimer => "Call timer",
+            Self::Clock => "Clock",
+            Self::WorldClock => "World clock",
+            Self::Weather => "Weather",
+            Self::Todo => "To-do",
+            Self::Photos => "Photos",
+            Self::Batteries => "Batteries",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetTodo {
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetConfig {
+    pub layout: Vec<WidgetKind>,
+    pub ping_target: IpAddr,
+    pub world_clock_offset_minutes: i32,
+    pub world_clock_label: String,
+    pub todo: Vec<WidgetTodo>,
+    pub photo_path: String,
+}
+
+impl Default for WidgetConfig {
+    fn default() -> Self {
+        Self {
+            layout: vec![
+                WidgetKind::Performance,
+                WidgetKind::Calculator,
+                WidgetKind::Ping,
+                WidgetKind::FocusTimer,
+            ],
+            ping_target: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            world_clock_offset_minutes: 0,
+            world_clock_label: String::new(),
+            todo: Vec::new(),
+            photo_path: String::new(),
+        }
     }
 }
 
@@ -314,6 +395,9 @@ pub struct AppConfig {
     pub custom_theme: CustomThemeColors,
     pub shape: HudShape,
     pub hover_expand: bool,
+    pub reduce_motion: bool,
+    pub interface_sounds: bool,
+    pub controller_haptics: bool,
     pub pin_open: bool,
     pub show_perf_strip_in_compact: bool,
     pub fullscreen_overlay_mode: bool,
@@ -351,6 +435,7 @@ pub struct AppConfig {
     pub settings_light_mode: bool,
     #[serde(default)]
     pub enabled_tabs: EnabledTabs,
+    pub widgets: WidgetConfig,
     pub launchers: Vec<AppLauncherItem>,
     pub reminders: Vec<InGameReminder>,
 }
@@ -363,6 +448,9 @@ impl Default for AppConfig {
             custom_theme: CustomThemeColors::default(),
             shape: HudShape::Notch,
             hover_expand: true,
+            reduce_motion: false,
+            interface_sounds: false,
+            controller_haptics: false,
             pin_open: false,
             show_perf_strip_in_compact: false,
             fullscreen_overlay_mode: true,
@@ -387,6 +475,7 @@ impl Default for AppConfig {
             show_lyrics: true,
             settings_light_mode: false,
             enabled_tabs: EnabledTabs::default(),
+            widgets: WidgetConfig::default(),
             launchers: default_launchers(),
             reminders: default_reminders(),
         }
@@ -547,5 +636,59 @@ impl AppConfig {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(path, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combines_legacy_tab_settings_and_prefers_an_explicit_widgets_value() {
+        for (json, enabled) in [
+            (r#"{"perf":false,"focus":false}"#, false),
+            (r#"{"perf":true,"focus":false}"#, true),
+            (r#"{"perf":false,"focus":true}"#, true),
+            (r#"{"perf":false}"#, true),
+            (r#"{"widgets":false,"perf":true,"focus":true}"#, false),
+            (r#"{"widgets":true,"perf":false,"focus":false}"#, true),
+        ] {
+            let tabs: EnabledTabs = serde_json::from_str(json).unwrap();
+            assert_eq!(tabs.widgets, enabled);
+            assert!(tabs.media);
+        }
+        assert!(EnabledTabs::default().all_enabled());
+    }
+
+    #[test]
+    fn saves_widget_order_and_allows_an_empty_dashboard() {
+        let mut config: AppConfig =
+            serde_json::from_str(r#"{"enabled_tabs":{"perf":true,"focus":false}}"#).unwrap();
+        assert_eq!(
+            config.widgets.layout,
+            [
+                WidgetKind::Performance,
+                WidgetKind::Calculator,
+                WidgetKind::Ping,
+                WidgetKind::FocusTimer,
+            ]
+        );
+        for layout in [vec![WidgetKind::Todo, WidgetKind::Clock], vec![]] {
+            config.widgets.layout = layout;
+            let serialized = serde_json::to_string(&config).unwrap();
+            let restored: AppConfig = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(restored.widgets.layout, config.widgets.layout);
+        }
+    }
+
+    #[test]
+    fn saves_ping_ip_and_defaults_for_existing_widget_configs() {
+        let mut config: AppConfig =
+            serde_json::from_str(r#"{"widgets":{"layout":["ping"]}}"#).unwrap();
+        assert_eq!(config.widgets.ping_target.to_string(), "1.1.1.1");
+        config.widgets.ping_target = "2001:db8::1".parse().unwrap();
+        let serialized = serde_json::to_string(&config).unwrap();
+        let restored: AppConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.widgets.ping_target, config.widgets.ping_target);
     }
 }

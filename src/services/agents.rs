@@ -15,7 +15,7 @@ use chrono::{DateTime, Local};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -27,8 +27,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const BRIDGE_ADDR: &str = "127.0.0.1:47630";
 const FINISHED_RETENTION_SECS: i64 = 15 * 60;
 const HOOK_TTL_SECS: u64 = 30 * 60;
-const ACTIVE_CPU_THRESHOLD: f32 = 1.5;
-const RECENT_SESSION_WRITE_SECS: u64 = 8;
+const RUNNING_ACTIVITY_TIMEOUT_SECS: i64 = 3 * 60;
+const CODEX_INITIAL_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HarnessKind {
@@ -184,6 +184,7 @@ pub struct AgentEntry {
     pub harness: HarnessKind,
     pub status: AgentStatus,
     pub workspace: String,
+    pub title: Option<String>,
     pub detail: String,
     pub pid: Option<u32>,
     #[allow(dead_code)]
@@ -202,6 +203,7 @@ struct HookEventPayload {
     cwd: Option<String>,
     status: String,
     detail: Option<String>,
+    title: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +213,7 @@ struct HookRecord {
     status: AgentStatus,
     workspace: String,
     detail: String,
+    title: Option<String>,
     received_at: Instant,
     timestamp: DateTime<Local>,
 }
@@ -246,24 +249,25 @@ pub fn dismiss_agent(st: &mut SharedState, id: &str) {
     st.agents.retain(|a| a.id != id);
 }
 
-pub fn clear_all_agents(st: &mut SharedState) {
+pub fn clear_finished_agents(st: &mut SharedState) {
     let now = SystemTime::now();
     if let Ok(mut b) = bridge().lock() {
-        for a in &st.agents {
+        for a in st
+            .agents
+            .iter()
+            .filter(|a| a.status == AgentStatus::Finished)
+        {
             b.hooks.remove(&a.id);
             b.dismissed.insert(a.id.clone(), now);
         }
     }
-    st.agents.clear();
+    st.agents.retain(|a| a.status != AgentStatus::Finished);
 }
 
 /// Layer 2: Correlate incoming OS desktop notifications with tracked AI harnesses.
 pub fn notify_from_os_notification(st: &mut SharedState, app: &str, title: &str, body: &str) {
     let combined = format!("{app} {title} {body}");
-    let Some(harness) = HarnessKind::from_hint(app)
-        .or_else(|| HarnessKind::from_hint(title))
-        .or_else(|| HarnessKind::from_hint(&combined))
-    else {
+    let Some(harness) = HarnessKind::from_hint(app) else {
         return;
     };
 
@@ -299,8 +303,9 @@ pub fn notify_from_os_notification(st: &mut SharedState, app: &str, title: &str,
     let detail: String = detail_raw.chars().take(64).collect();
     let now = Local::now();
 
-    // Update the most recently updated entry for this harness if one exists.
-    if let Some(existing) = st.agents.iter_mut().find(|a| a.harness == harness) {
+    // Notifications without a session ID may only update their own row.
+    let id = format!("notif-{}", harness.slug());
+    if let Some(existing) = st.agents.iter_mut().find(|a| a.id == id) {
         existing.status = status;
         existing.detail = detail.clone();
         existing.updated_at = now;
@@ -311,12 +316,12 @@ pub fn notify_from_os_notification(st: &mut SharedState, app: &str, title: &str,
             existing.finished_at = None;
         }
     } else {
-        let id = format!("notif-{}", harness.slug());
         st.agents.push(AgentEntry {
             id: id.clone(),
             harness,
             status,
             workspace: String::new(),
+            title: None,
             detail: detail.clone(),
             pid: None,
             cpu_pct: 0.0,
@@ -325,24 +330,6 @@ pub fn notify_from_os_notification(st: &mut SharedState, app: &str, title: &str,
             finished_at: (status == AgentStatus::Finished).then_some(now),
             source: DetectionSource::Notification,
         });
-    }
-
-    // Mirror into hook bridge store so the next poll preserves the notification state.
-    if let Ok(mut b) = bridge().lock() {
-        let id = format!("notif-{}", harness.slug());
-        b.dismissed.remove(&id);
-        b.hooks.insert(
-            id.clone(),
-            HookRecord {
-                id,
-                harness,
-                status,
-                workspace: String::new(),
-                detail,
-                received_at: Instant::now(),
-                timestamp: now,
-            },
-        );
     }
 
     sort_agents(&mut st.agents);
@@ -433,6 +420,7 @@ fn parse_hook_payload(body: &str) -> Option<HookRecord> {
         .map(workspace_name_from_path)
         .unwrap_or_default();
     let id = match payload.session_id.as_deref().map(str::trim) {
+        Some(sid) if harness == HarnessKind::CodexCli && !sid.is_empty() => codex_entry_id(sid),
         Some(sid) if !sid.is_empty() => format!("hook-{}-{sid}", harness.slug()),
         _ if !workspace.is_empty() => format!("hook-{}-{workspace}", harness.slug()),
         _ => format!("hook-{}", harness.slug()),
@@ -448,6 +436,7 @@ fn parse_hook_payload(body: &str) -> Option<HookRecord> {
         status,
         workspace,
         detail,
+        title: payload.title.as_deref().and_then(agent_title),
         received_at: Instant::now(),
         timestamp: Local::now(),
     })
@@ -466,15 +455,15 @@ fn parse_status_str(raw: &str) -> Option<AgentStatus> {
 }
 
 fn upsert_hook_into_state(agents: &mut Vec<AgentEntry>, rec: &HookRecord) {
-    // Prefer matching an existing entry with the same id or same harness+workspace.
-    if let Some(existing) = agents.iter_mut().find(|a| {
-        a.id == rec.id
-            || (a.harness == rec.harness
-                && !rec.workspace.is_empty()
-                && a.workspace.eq_ignore_ascii_case(&rec.workspace))
-    }) {
+    if let Some(existing) = agents.iter_mut().find(|a| a.id == rec.id) {
+        if existing.status == AgentStatus::Finished && rec.status != AgentStatus::Finished {
+            existing.started_at = rec.timestamp;
+        }
         existing.status = rec.status;
         existing.detail = rec.detail.clone();
+        if rec.title.is_some() {
+            existing.title.clone_from(&rec.title);
+        }
         existing.updated_at = rec.timestamp;
         existing.source = DetectionSource::Hook;
         existing.finished_at = (rec.status == AgentStatus::Finished).then_some(rec.timestamp);
@@ -484,6 +473,7 @@ fn upsert_hook_into_state(agents: &mut Vec<AgentEntry>, rec: &HookRecord) {
             harness: rec.harness,
             status: rec.status,
             workspace: rec.workspace.clone(),
+            title: rec.title.clone(),
             detail: rec.detail.clone(),
             pid: None,
             cpu_pct: 0.0,
@@ -497,13 +487,6 @@ fn upsert_hook_into_state(agents: &mut Vec<AgentEntry>, rec: &HookRecord) {
 }
 
 #[derive(Debug, Clone)]
-struct TrackedProc {
-    entry: AgentEntry,
-    last_active_at: Instant,
-    had_activity: bool,
-}
-
-#[derive(Debug, Clone)]
 struct SessionSignal {
     status: AgentStatus,
     detail: String,
@@ -514,8 +497,9 @@ struct SessionSignal {
 
 fn run_watcher(state: AppStateHandle) {
     let mut sys = System::new();
-    let mut tracked: HashMap<String, TrackedProc> = HashMap::new();
+    let mut tracked: HashMap<String, AgentEntry> = HashMap::new();
     let mut session_cache: HashMap<PathBuf, (SystemTime, Option<SessionSignal>)> = HashMap::new();
+    let mut codex = CodexWatcher::default();
     let self_pid = std::process::id();
 
     loop {
@@ -573,6 +557,9 @@ fn run_watcher(state: AppStateHandle) {
         let mut active_by_key: HashMap<String, (u32, HarnessKind, String, f32, Option<String>)> =
             HashMap::new();
         for (pid, ppid, harness, workspace, cpu) in matched_procs {
+            if harness == HarnessKind::CodexCli {
+                continue;
+            }
             if let Some(parent) = ppid {
                 if matched_pids.contains(&parent) {
                     continue;
@@ -585,7 +572,9 @@ fn run_watcher(state: AppStateHandle) {
                 format!("pid-{}-{pid}", harness.slug())
             };
 
-            let active_child = find_active_child_tool(pid, &proc_children, &matched_pids);
+            let active_child = (!harness.is_desktop_ide())
+                .then(|| find_active_child_tool(pid, &proc_children, &matched_pids))
+                .flatten();
 
             active_by_key
                 .entry(key)
@@ -614,32 +603,45 @@ fn run_watcher(state: AppStateHandle) {
         };
 
         // Mark previously tracked processes that exited as Finished.
-        for (id, tp) in tracked.iter_mut() {
-            if !active_by_key.contains_key(id) && tp.entry.status != AgentStatus::Finished {
-                tp.entry.status = AgentStatus::Finished;
-                tp.entry.finished_at = Some(now_local);
-                tp.entry.updated_at = now_local;
-                tp.entry.detail = "Session exited".into();
-                tp.entry.pid = None;
-                tp.entry.cpu_pct = 0.0;
+        for (id, entry) in tracked.iter_mut() {
+            if !active_by_key.contains_key(id) && entry.status != AgentStatus::Finished {
+                entry.status = AgentStatus::Finished;
+                entry.finished_at = Some(now_local);
+                entry.updated_at = now_local;
+                entry.detail = "Session exited".into();
+                entry.pid = None;
+                entry.cpu_pct = 0.0;
             }
         }
 
         // Update or insert currently running processes.
+        let mut process_counts = HashMap::<HarnessKind, usize>::new();
+        for (_, harness, _, _, _) in active_by_key.values() {
+            *process_counts.entry(*harness).or_default() += 1;
+        }
         let mut undismiss_ids: Vec<String> = Vec::new();
         for (id, (pid, harness, mut workspace, cpu, active_child)) in active_by_key {
             let dismissed_at = dismissed_snapshot.get(&id).copied();
-            let session_sig = inspect_harness_session(harness, &mut session_cache, dismissed_at);
+            let session_sig = inspect_harness_session(harness, &mut session_cache, dismissed_at)
+                .filter(|sig| {
+                    let has_matching_workspace = sig.workspace_hint.as_ref().is_some_and(|hint| {
+                        !workspace.is_empty() && hint.eq_ignore_ascii_case(&workspace)
+                    });
+                    (process_counts[&harness] == 1 || has_matching_workspace)
+                        && (sig.status != AgentStatus::Running
+                            || sig.modified_age_secs < RUNNING_ACTIVITY_TIMEOUT_SECS as u64)
+                });
             if let Some(d_at) = dismissed_at {
                 // Keep dismissed entries hidden unless a genuinely newer session event occurred
                 // strictly after `dismissed_at` (with a small 2s buffer against daemon heartbeats).
-                let has_fresh_event = session_sig
-                    .as_ref()
-                    .and_then(|s| s.event_time)
-                    .is_some_and(|et| {
-                        et.duration_since(d_at)
-                            .is_ok_and(|delta| delta >= Duration::from_secs(2))
-                    });
+                let has_fresh_event =
+                    session_sig
+                        .as_ref()
+                        .and_then(|s| s.event_time)
+                        .is_some_and(|et| {
+                            et.duration_since(d_at)
+                                .is_ok_and(|delta| delta >= Duration::from_secs(2))
+                        });
                 if !has_fresh_event {
                     continue;
                 }
@@ -658,115 +660,72 @@ fn run_watcher(state: AppStateHandle) {
                     workspace = ws.clone();
                 }
             }
-            let is_busy_proc = cpu >= ACTIVE_CPU_THRESHOLD || active_child.is_some();
-
-            let (mut status, mut detail, mut source) = if let Some(sig) = session_sig {
-                if sig.modified_age_secs <= RECENT_SESSION_WRITE_SECS && is_busy_proc {
-                    let d = active_child
-                        .as_ref()
-                        .map(|c| format!("Running: {c}"))
-                        .unwrap_or_else(|| sig.detail.clone());
-                    (AgentStatus::Running, d, DetectionSource::SessionLog)
-                } else {
-                    (sig.status, sig.detail, DetectionSource::SessionLog)
-                }
+            let (status, detail, source, timestamp) = if let Some(sig) = session_sig {
+                (
+                    sig.status,
+                    sig.detail,
+                    DetectionSource::SessionLog,
+                    sig.event_time
+                        .map(DateTime::<Local>::from)
+                        .unwrap_or(now_local),
+                )
             } else if let Some(child) = &active_child {
                 (
                     AgentStatus::Running,
                     format!("Running: {child}"),
                     DetectionSource::Process,
-                )
-            } else if cpu >= ACTIVE_CPU_THRESHOLD {
-                (
-                    AgentStatus::Running,
-                    format!("Active · {:.0}% CPU", cpu),
-                    DetectionSource::Process,
+                    now_local,
                 )
             } else {
-                (
-                    AgentStatus::Running,
-                    if harness.is_desktop_ide() {
-                        "IDE active".into()
-                    } else {
-                        "Session active".into()
-                    },
-                    DetectionSource::Process,
-                )
+                if tracked
+                    .get(&id)
+                    .is_some_and(|entry| entry.status == AgentStatus::Running)
+                {
+                    tracked.remove(&id);
+                }
+                continue;
             };
-
-            // If a hook or notification reported status for this harness+workspace recently,
-            // give it precedence over heuristic process polling.
-            if let Some(hook) = hooks_snapshot.values().find(|h| {
-                h.harness == harness
-                    && (h.workspace.is_empty()
-                        || workspace.is_empty()
-                        || h.workspace.eq_ignore_ascii_case(&workspace))
-            }) {
-                status = hook.status;
-                detail = hook.detail.clone();
-                source = DetectionSource::Hook;
-            }
 
             tracked
                 .entry(id.clone())
-                .and_modify(|tp| {
-                    if is_busy_proc || status == AgentStatus::Running {
-                        tp.last_active_at = now_inst;
-                        tp.had_activity = true;
+                .and_modify(|entry| {
+                    if entry.status == AgentStatus::Finished && status == AgentStatus::Running {
+                        entry.started_at = timestamp;
                     }
-                    // For non-hook CLI processes that were busy and have now gone quiet with no
-                    // session file signal, surface a helpful idle/ready state.
-                    if source == DetectionSource::Process
-                        && !harness.is_desktop_ide()
-                        && !is_busy_proc
-                        && tp.had_activity
-                        && tp.last_active_at.elapsed() >= Duration::from_secs(12)
-                    {
-                        status = AgentStatus::Finished;
-                        detail = "Idle · waiting for next task".into();
-                    }
-
-                    tp.entry.status = status;
+                    entry.status = status;
                     if !workspace.is_empty() {
-                        tp.entry.workspace = workspace.clone();
+                        entry.workspace.clone_from(&workspace);
                     }
-                    tp.entry.detail = detail.clone();
-                    tp.entry.pid = Some(pid);
-                    tp.entry.cpu_pct = cpu;
-                    tp.entry.updated_at = now_local;
-                    tp.entry.source = source;
-                    tp.entry.finished_at = if status == AgentStatus::Finished {
-                        tp.entry.finished_at.or(Some(now_local))
-                    } else {
-                        None
-                    };
+                    entry.detail.clone_from(&detail);
+                    entry.pid = Some(pid);
+                    entry.cpu_pct = cpu;
+                    entry.updated_at = timestamp;
+                    entry.source = source;
+                    entry.finished_at = (status == AgentStatus::Finished).then_some(timestamp);
                 })
-                .or_insert_with(|| TrackedProc {
-                    entry: AgentEntry {
-                        id,
-                        harness,
-                        status,
-                        workspace,
-                        detail,
-                        pid: Some(pid),
-                        cpu_pct: cpu,
-                        started_at: now_local,
-                        updated_at: now_local,
-                        finished_at: (status == AgentStatus::Finished).then_some(now_local),
-                        source,
-                    },
-                    last_active_at: now_inst,
-                    had_activity: is_busy_proc,
+                .or_insert_with(|| AgentEntry {
+                    id,
+                    harness,
+                    status,
+                    workspace,
+                    title: None,
+                    detail,
+                    pid: Some(pid),
+                    cpu_pct: cpu,
+                    started_at: timestamp,
+                    updated_at: timestamp,
+                    finished_at: (status == AgentStatus::Finished).then_some(timestamp),
+                    source,
                 });
         }
 
         // Prune aged-out finished entries and respect explicit user dismissals.
-        tracked.retain(|id, tp| {
+        tracked.retain(|id, entry| {
             if dismissed_snapshot.contains_key(id) && !undismiss_ids.contains(id) {
                 return false;
             }
-            if tp.entry.status == AgentStatus::Finished {
-                if let Some(fin) = tp.entry.finished_at {
+            if entry.status == AgentStatus::Finished {
+                if let Some(fin) = entry.finished_at {
                     return (now_local - fin).num_seconds() < FINISHED_RETENTION_SECS;
                 }
             }
@@ -782,38 +741,34 @@ fn run_watcher(state: AppStateHandle) {
         }
 
         // Assemble final list: process-tracked entries + standalone hook/notification entries.
-        let mut out: Vec<AgentEntry> = tracked.values().map(|tp| tp.entry.clone()).collect();
+        let mut out: Vec<AgentEntry> = tracked.values().cloned().collect();
+        out.extend(codex.poll(now_inst, now_local).filter(|entry| {
+            dismissed_snapshot
+                .get(&entry.id)
+                .is_none_or(|dismissed| SystemTime::from(entry.started_at) > *dismissed)
+        }));
         for hook in hooks_snapshot.values() {
             if dismissed_snapshot.contains_key(&hook.id) {
                 continue;
             }
-            let already_covered = out.iter().any(|a| {
-                a.id == hook.id
-                    || (a.harness == hook.harness
-                        && (hook.workspace.is_empty()
-                            || a.workspace.is_empty()
-                            || a.workspace.eq_ignore_ascii_case(&hook.workspace)))
-            });
-            if !already_covered {
-                out.push(AgentEntry {
-                    id: hook.id.clone(),
-                    harness: hook.harness,
-                    status: hook.status,
-                    workspace: hook.workspace.clone(),
-                    detail: hook.detail.clone(),
-                    pid: None,
-                    cpu_pct: 0.0,
-                    started_at: hook.timestamp,
-                    updated_at: hook.timestamp,
-                    finished_at: (hook.status == AgentStatus::Finished).then_some(hook.timestamp),
-                    source: DetectionSource::Hook,
-                });
+            let covered = out.iter().find(|a| a.id == hook.id);
+            if covered.is_none_or(|entry| hook.timestamp >= entry.updated_at) {
+                upsert_hook_into_state(&mut out, hook);
             }
         }
 
-        sort_agents(&mut out);
-
         if let Ok(mut st) = state.lock() {
+            out.extend(
+                st.agents
+                    .iter()
+                    .filter(|entry| {
+                        entry.source == DetectionSource::Notification
+                            && (now_local - entry.updated_at).num_seconds()
+                                < FINISHED_RETENTION_SECS
+                    })
+                    .cloned(),
+            );
+            sort_agents(&mut out);
             st.agents = out;
         }
 
@@ -843,14 +798,17 @@ fn find_active_child_tool(
         let lower = cname.to_lowercase();
         let clean = lower.strip_suffix(".exe").unwrap_or(&lower);
         // Ignore idle shells unless they themselves have a running grandchild.
-        if matches!(clean, "sh" | "bash" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh") {
+        if matches!(
+            clean,
+            "sh" | "bash" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh"
+        ) {
             if let Some(grand) = find_active_child_tool(*cpid, children_map, matched_pids) {
                 return Some(grand);
             }
             continue;
         }
         if *ccpu >= 0.3
-            || matches!(
+            && matches!(
                 clean,
                 "cargo"
                     | "rustc"
@@ -1066,6 +1024,309 @@ fn workspace_name_from_path(raw: &str) -> String {
         .collect()
 }
 
+fn codex_entry_id(session_id: &str) -> String {
+    format!("codex-session-{session_id}")
+}
+
+fn agent_title(text: &str) -> Option<String> {
+    let title: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(100)
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
+#[derive(Default)]
+struct CodexWatcher {
+    sessions: HashMap<PathBuf, CodexSession>,
+    last_discovery: Option<Instant>,
+}
+
+impl CodexWatcher {
+    fn poll(
+        &mut self,
+        now: Instant,
+        wall_now: DateTime<Local>,
+    ) -> impl Iterator<Item = AgentEntry> + '_ {
+        if self
+            .last_discovery
+            .is_none_or(|last| now.duration_since(last) >= POLL_INTERVAL * 2)
+        {
+            self.last_discovery = Some(now);
+            if let Some(home) = std::env::var_os("CODEX_HOME")
+                .filter(|x| !x.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+            {
+                let cutoff = SystemTime::from(wall_now)
+                    .checked_sub(Duration::from_secs(FINISHED_RETENTION_SECS as u64))
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                self.discover(&home.join("sessions"), 4, cutoff);
+                self.sessions.retain(|path, _| {
+                    fs::metadata(path)
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|mtime| mtime >= cutoff)
+                });
+            }
+        }
+        self.sessions.iter_mut().filter_map(move |(path, session)| {
+            session.read_updates(path).ok()?;
+            session
+                .entry
+                .clone()
+                .filter(|entry| codex_entry_is_fresh(entry, wall_now))
+        })
+    }
+
+    fn discover(&mut self, directory: &Path, depth: u8, cutoff: SystemTime) {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() && depth > 0 {
+                self.discover(&path, depth - 1, cutoff);
+            } else if kind.is_file()
+                && path.extension().is_some_and(|ext| ext == "jsonl")
+                && entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|mtime| mtime >= cutoff)
+            {
+                self.sessions.entry(path).or_default();
+            }
+        }
+    }
+}
+
+fn codex_entry_is_fresh(entry: &AgentEntry, now: DateTime<Local>) -> bool {
+    let age = (now - entry.updated_at).num_seconds();
+    let limit = match entry.status {
+        AgentStatus::Running => RUNNING_ACTIVITY_TIMEOUT_SECS,
+        AgentStatus::Finished | AgentStatus::NeedsAttention => FINISHED_RETENTION_SECS,
+    };
+    (0..limit).contains(&age)
+}
+
+#[derive(Default)]
+struct CodexSession {
+    cursor: u64,
+    mtime: Option<SystemTime>,
+    observed_len: u64,
+    session_id: String,
+    workspace: String,
+    subagent: bool,
+    turn_id: Option<String>,
+    entry: Option<AgentEntry>,
+}
+
+impl CodexSession {
+    fn read_updates(&mut self, path: &Path) -> std::io::Result<()> {
+        let metadata = fs::metadata(path)?;
+        let len = metadata.len();
+        let mtime = metadata.modified()?;
+        if self.mtime == Some(mtime) && self.observed_len == len {
+            return Ok(());
+        }
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut line = Vec::new();
+        if self.cursor == 0 || self.observed_len > len {
+            *self = Self::default();
+            let tail_start = len.saturating_sub(CODEX_INITIAL_TAIL_BYTES);
+            if tail_start > 0 {
+                reader.read_until(b'\n', &mut line)?;
+                self.consume_line(&line);
+                if reader.stream_position()? < tail_start {
+                    reader.seek(SeekFrom::Start(tail_start))?;
+                    line.clear();
+                    reader.read_until(b'\n', &mut line)?;
+                }
+            }
+        } else {
+            reader.seek(SeekFrom::Start(self.cursor))?;
+        }
+
+        self.cursor = reader.stream_position()?;
+        while !self.subagent {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
+                break;
+            }
+            self.cursor += line.len() as u64;
+            self.consume_line(&line);
+        }
+        self.mtime = Some(mtime);
+        self.observed_len = len;
+        Ok(())
+    }
+
+    fn consume_line(&mut self, line: &[u8]) {
+        use serde_json::Value;
+
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let data = &record["payload"];
+        match record["type"].as_str() {
+            Some("session_meta") => {
+                self.subagent =
+                    data["parent_thread_id"].is_string() || data["source"]["subagent"].is_object();
+                if let Some(id) = data["id"].as_str() {
+                    self.session_id = id.to_owned();
+                }
+                if let Some(cwd) = data["cwd"].as_str() {
+                    self.workspace = workspace_name_from_path(cwd);
+                }
+            }
+            Some("turn_context") => {
+                if let Some(cwd) = data["cwd"].as_str() {
+                    self.workspace = workspace_name_from_path(cwd);
+                    if let Some(entry) = self
+                        .entry
+                        .as_mut()
+                        .filter(|entry| entry.status == AgentStatus::Running)
+                    {
+                        entry.workspace.clone_from(&self.workspace);
+                    }
+                }
+            }
+            Some("event_msg") if !self.subagent && !self.session_id.is_empty() => {
+                let Some(timestamp) = record["timestamp"]
+                    .as_str()
+                    .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+                    .map(|date| date.with_timezone(&Local))
+                else {
+                    return;
+                };
+                let turn_id = data["turn_id"].as_str();
+                let kind = data["type"].as_str();
+                if kind == Some("task_started") {
+                    self.turn_id = turn_id.map(str::to_owned);
+                    self.entry = Some(self.new_entry(timestamp, AgentStatus::Running, "Working…"));
+                    return;
+                }
+                if self
+                    .turn_id
+                    .as_deref()
+                    .zip(turn_id)
+                    .is_some_and(|(current, event)| current != event)
+                {
+                    return;
+                }
+                if matches!(kind, Some("task_complete" | "turn_aborted")) {
+                    let (status, detail) = match kind {
+                        Some("turn_aborted") => (AgentStatus::Finished, "Stopped"),
+                        _ if !data["error"].is_null() => {
+                            (AgentStatus::NeedsAttention, "Task failed")
+                        }
+                        _ => (AgentStatus::Finished, "Finished"),
+                    };
+                    let started_at = data["started_at"]
+                        .as_i64()
+                        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+                        .map(|time| time.with_timezone(&Local))
+                        .unwrap_or(timestamp);
+                    let mut entry = self
+                        .entry
+                        .take()
+                        .unwrap_or_else(|| self.new_entry(started_at, status, detail));
+                    entry.status = status;
+                    entry.detail = detail.into();
+                    entry.finished_at = (status == AgentStatus::Finished).then_some(timestamp);
+                    entry.updated_at = timestamp;
+                    self.turn_id = turn_id.map(str::to_owned);
+                    self.entry = Some(entry);
+                    return;
+                }
+                let Some(entry) = self
+                    .entry
+                    .as_mut()
+                    .filter(|entry| entry.finished_at.is_none() && timestamp >= entry.updated_at)
+                else {
+                    return;
+                };
+                match kind {
+                    Some("user_message") if entry.title.is_none() => {
+                        entry.title = data["message"].as_str().and_then(agent_title);
+                    }
+                    Some(
+                        "approval_request"
+                        | "exec_approval_request"
+                        | "apply_patch_approval_request"
+                        | "permission_request"
+                        | "request_user_input"
+                        | "waiting_for_input",
+                    ) => {
+                        entry.status = AgentStatus::NeedsAttention;
+                        entry.detail = "Waiting for your input".into();
+                        entry.updated_at = timestamp;
+                    }
+                    Some("item_started" | "item_completed") => {
+                        let item = &data["item"];
+                        let detail = match item["type"].as_str() {
+                            Some("UserMessage") if entry.title.is_none() => {
+                                entry.title = item["content"].as_array().and_then(|parts| {
+                                    parts
+                                        .iter()
+                                        .filter_map(|part| part["text"].as_str())
+                                        .find_map(agent_title)
+                                });
+                                return;
+                            }
+                            Some("FileChange") => "Updating files",
+                            Some("CommandExecution") => "Running commands",
+                            Some("McpToolCall" | "Extension") => "Using tools",
+                            Some("AgentMessage" | "Reasoning" | "SubAgentActivity") => "Working…",
+                            _ => return,
+                        };
+                        if entry.status == AgentStatus::Running {
+                            entry.detail = detail.into();
+                            entry.updated_at = timestamp;
+                        }
+                    }
+                    Some("approval_response" | "user_input_response")
+                        if entry.status == AgentStatus::NeedsAttention =>
+                    {
+                        entry.status = AgentStatus::Running;
+                        entry.detail = "Working…".into();
+                        entry.updated_at = timestamp;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn new_entry(
+        &self,
+        timestamp: DateTime<Local>,
+        status: AgentStatus,
+        detail: &str,
+    ) -> AgentEntry {
+        AgentEntry {
+            id: codex_entry_id(&self.session_id),
+            harness: HarnessKind::CodexCli,
+            status,
+            workspace: self.workspace.clone(),
+            title: None,
+            detail: detail.into(),
+            pid: None,
+            cpu_pct: 0.0,
+            started_at: timestamp,
+            updated_at: timestamp,
+            finished_at: (status == AgentStatus::Finished).then_some(timestamp),
+            source: DetectionSource::SessionLog,
+        }
+    }
+}
+
 /// Inspects the most recently modified session file for harnesses with structured local logs.
 fn inspect_harness_session(
     harness: HarnessKind,
@@ -1080,11 +1341,13 @@ fn inspect_harness_session(
 
     let candidate = match harness {
         HarnessKind::ClaudeCode => {
-            newest_file_matching(&home.join(".claude").join("projects"), "jsonl", 2)
-                .or_else(|| newest_file_matching(&home.join(".claude").join("sessions"), "jsonl", 2))
+            newest_file_matching(&home.join(".claude").join("projects"), "jsonl", 2).or_else(|| {
+                newest_file_matching(&home.join(".claude").join("sessions"), "jsonl", 2)
+            })
         }
-        HarnessKind::CodexCli => newest_file_matching(&home.join(".codex").join("sessions"), "jsonl", 4),
-        HarnessKind::GeminiCli => newest_file_matching(&home.join(".gemini").join("tmp"), "jsonl", 3),
+        HarnessKind::GeminiCli => {
+            newest_file_matching(&home.join(".gemini").join("tmp"), "jsonl", 3)
+        }
         HarnessKind::Cline => newest_file_named(&home.join(".cline"), "ui_messages.json", 3),
         HarnessKind::Antigravity => newest_file_named(
             &home.join(".gemini").join("antigravity").join("brain"),
@@ -1209,6 +1472,7 @@ fn parse_session_tail(tail: &str, age_secs: u64) -> Option<SessionSignal> {
     let stop_reason = obj
         .get("stop_reason")
         .and_then(|v| v.as_str())
+        .or_else(|| val["message"]["stop_reason"].as_str())
         .unwrap_or("")
         .to_lowercase();
     let tool_name = obj
@@ -1270,20 +1534,7 @@ fn parse_session_tail(tail: &str, age_secs: u64) -> Option<SessionSignal> {
         });
     }
 
-    // 3. Actively running / streaming / executing tool calls
-    if age_secs <= RECENT_SESSION_WRITE_SECS
-        || matches!(status.as_str(), "running" | "pending" | "in_progress")
-    {
-        return Some(SessionSignal {
-            status: AgentStatus::Running,
-            detail: "Working…".into(),
-            modified_age_secs: age_secs,
-            event_time: None,
-            workspace_hint: None,
-        });
-    }
-
-    // 4. Clean turn completion (only when there are no pending tool calls)
+    // 3. Clean turn completion (only when there are no pending tool calls)
     if stop_reason == "end_turn"
         || matches!(ev_type.as_str(), "turn_complete" | "task_complete")
         || status == "completed"
@@ -1292,6 +1543,17 @@ fn parse_session_tail(tail: &str, age_secs: u64) -> Option<SessionSignal> {
         return Some(SessionSignal {
             status: AgentStatus::Finished,
             detail: "Turn completed".into(),
+            modified_age_secs: age_secs,
+            event_time: None,
+            workspace_hint: None,
+        });
+    }
+
+    // 4. A file write alone may be an idle heartbeat or session bookkeeping.
+    if matches!(status.as_str(), "running" | "in_progress") {
+        return Some(SessionSignal {
+            status: AgentStatus::Running,
+            detail: "Working…".into(),
             modified_age_secs: age_secs,
             event_time: None,
             workspace_hint: None,
@@ -1318,103 +1580,33 @@ fn inspect_opencode_session(
         .into_iter()
         .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
         .max();
-    let wal_age = wal_mtime
-        .and_then(|mt| SystemTime::now().duration_since(mt).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(9999);
-
     let log_path = data_dir.join("log").join("opencode.log");
-    let log_sig = if let Ok(meta) = fs::metadata(&log_path) {
-        if let Ok(mtime) = meta.modified() {
-            let log_age = SystemTime::now()
-                .duration_since(mtime)
-                .map(|d| d.as_secs())
-                .unwrap_or(9999);
-            if log_age <= 1800 {
-                let raw_parsed = if let Some((cached_mtime, cached)) = cache.get(&log_path) {
-                    if *cached_mtime == mtime {
-                        cached.clone()
-                    } else {
-                        let parsed = read_file_tail(&log_path, 16384)
-                            .ok()
-                            .and_then(|t| parse_opencode_log_tail(&t, log_age.min(wal_age)));
-                        cache.insert(log_path, (mtime, parsed.clone()));
-                        parsed
-                    }
-                } else {
-                    let parsed = read_file_tail(&log_path, 16384)
-                        .ok()
-                        .and_then(|t| parse_opencode_log_tail(&t, log_age.min(wal_age)));
-                    cache.insert(log_path, (mtime, parsed.clone()));
-                    parsed
-                };
-                raw_parsed.filter(|sig| {
-                    // Never re-surface a log error whose timestamp predates the user's dismissal
-                    // OR was superseded by a newer SQLite WAL write (new prompt/session).
-                    if sig.status == AgentStatus::NeedsAttention {
-                        if let Some(ev_t) = sig.event_time {
-                            if let Some(d_at) = dismissed_at {
-                                if ev_t <= d_at {
-                                    return false;
-                                }
-                            }
-                            if let Some(w_t) = wal_mtime {
-                                if w_t
-                                    .duration_since(ev_t)
-                                    .is_ok_and(|delta| delta > Duration::from_secs(3))
-                                {
-                                    return false;
-                                }
-                            }
-                            if SystemTime::now()
-                                .duration_since(ev_t)
-                                .is_ok_and(|age| age > Duration::from_secs(300))
-                            {
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    let mtime = fs::metadata(&log_path).ok()?.modified().ok()?;
+    let now = SystemTime::now();
+    let log_age = now.duration_since(mtime).ok()?.as_secs();
+    if log_age > 300 {
+        return None;
+    }
+
+    let sig = if let Some((_, cached)) = cache.get(&log_path).filter(|(time, _)| *time == mtime) {
+        cached.clone()
     } else {
-        None
-    };
-
-    let ws_hint = log_sig.as_ref().and_then(|s| s.workspace_hint.clone());
-
-    if wal_age <= RECENT_SESSION_WRITE_SECS {
-        return Some(SessionSignal {
-            status: AgentStatus::Running,
-            detail: "Working…".into(),
-            modified_age_secs: wal_age,
-            event_time: wal_mtime,
-            workspace_hint: ws_hint,
+        let parsed = parse_opencode_log_tail(&read_file_tail(&log_path, 16384).ok()?, log_age);
+        cache.insert(log_path, (mtime, parsed.clone()));
+        parsed
+    }?;
+    let event = sig.event_time.unwrap_or(mtime);
+    // Recent database writes can invalidate an old error, but cannot prove a turn started.
+    let fresh = dismissed_at.is_none_or(|dismissed| event > dismissed)
+        && now
+            .duration_since(event)
+            .is_ok_and(|age| age <= Duration::from_secs(300))
+        && !wal_mtime.is_some_and(|wal_time| {
+            wal_time
+                .duration_since(event)
+                .is_ok_and(|gap| gap > Duration::from_secs(3))
         });
-    }
-
-    if let Some(sig) = log_sig {
-        if sig.status == AgentStatus::NeedsAttention {
-            return Some(sig);
-        }
-    }
-
-    if wal_age <= 900 {
-        return Some(SessionSignal {
-            status: AgentStatus::Finished,
-            detail: "Turn completed".into(),
-            modified_age_secs: wal_age,
-            event_time: wal_mtime,
-            workspace_hint: ws_hint,
-        });
-    }
-
-    None
+    fresh.then_some(sig)
 }
 
 fn parse_opencode_log_tail(tail: &str, age_secs: u64) -> Option<SessionSignal> {
@@ -1469,23 +1661,7 @@ fn parse_opencode_log_tail(tail: &str, age_secs: u64) -> Option<SessionSignal> {
         });
     }
 
-    if age_secs <= RECENT_SESSION_WRITE_SECS {
-        return Some(SessionSignal {
-            status: AgentStatus::Running,
-            detail: "Working…".into(),
-            modified_age_secs: age_secs,
-            event_time: None,
-            workspace_hint,
-        });
-    }
-
-    Some(SessionSignal {
-        status: AgentStatus::Finished,
-        detail: "Idle · ready".into(),
-        modified_age_secs: age_secs,
-        event_time: None,
-        workspace_hint,
-    })
+    None
 }
 
 fn extract_log_kv(line: &str, key: &str) -> Option<String> {
@@ -1674,12 +1850,15 @@ mod tests {
         let sig_agy_done = parse_session_tail(agy_done, 25).expect("should detect done");
         assert_eq!(sig_agy_done.status, AgentStatus::Finished);
 
-        let streaming = r#"{"type":"assistant","content":"working"}"#;
+        let idle_write = r#"{"type":"assistant","content":"working"}"#;
+        assert!(parse_session_tail(idle_write, 0).is_none());
+
+        let streaming = r#"{"type":"assistant","status":"in_progress"}"#;
         let sig2 = parse_session_tail(streaming, 2).expect("should detect running");
         assert_eq!(sig2.status, AgentStatus::Running);
 
         let done = r#"{"type":"assistant","stop_reason":"end_turn"}"#;
-        let sig3 = parse_session_tail(done, 30).expect("should detect finished");
+        let sig3 = parse_session_tail(done, 0).expect("should detect finished immediately");
         assert_eq!(sig3.status, AgentStatus::Finished);
 
         let oc_log = concat!(
@@ -1690,6 +1869,58 @@ mod tests {
         assert_eq!(sig_oc.status, AgentStatus::NeedsAttention);
         assert_eq!(sig_oc.workspace_hint.as_deref(), Some("Default Project"));
         assert!(sig_oc.detail.contains("Free usage limit reached"));
+    }
+
+    #[test]
+    fn codex_uses_turn_events_and_ignores_idle_writes() {
+        let mut session = CodexSession::default();
+        session.consume_line(
+            br#"{"type":"session_meta","payload":{"id":"session-a","cwd":"C:/work/project"}}"#,
+        );
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"token_count"}}"#);
+        assert!(session.entry.is_none());
+
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:02Z","payload":{"type":"task_started","turn_id":"turn-a"}}"#);
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:02Z","payload":{"type":"item_completed","turn_id":"turn-a","item":{"type":"UserMessage","content":[{"type":"text","text":"Repair checkout totals"}]}}}"#);
+        let entry = session.entry.as_ref().unwrap();
+        assert_eq!(entry.status, AgentStatus::Running);
+        assert_eq!(entry.title.as_deref(), Some("Repair checkout totals"));
+        assert_eq!(entry.workspace, "project");
+        assert!(!codex_entry_is_fresh(
+            entry,
+            entry.updated_at + chrono::Duration::minutes(4)
+        ));
+
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:03Z","payload":{"type":"task_complete","turn_id":"old-turn"}}"#);
+        assert_eq!(session.entry.as_ref().unwrap().status, AgentStatus::Running);
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:04Z","payload":{"type":"exec_approval_request","turn_id":"turn-a"}}"#);
+        assert_eq!(
+            session.entry.as_ref().unwrap().status,
+            AgentStatus::NeedsAttention
+        );
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:05Z","payload":{"type":"task_complete","turn_id":"turn-a"}}"#);
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:01:00Z","payload":{"type":"token_count"}}"#);
+        let entry = session.entry.as_ref().unwrap();
+        assert_eq!(entry.status, AgentStatus::Finished);
+        assert_eq!(
+            entry.updated_at.timestamp() - entry.started_at.timestamp(),
+            3
+        );
+
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:01:01Z","payload":{"type":"task_started","turn_id":"turn-b"}}"#);
+        let next = session.entry.as_ref().unwrap();
+        assert_eq!(next.status, AgentStatus::Running);
+        assert!(next.title.is_none());
+    }
+
+    #[test]
+    fn codex_internal_rollouts_never_create_dashboard_entries() {
+        let mut session = CodexSession::default();
+        session.consume_line(
+            br#"{"type":"session_meta","payload":{"id":"thread-b","parent_thread_id":"thread-a"}}"#,
+        );
+        session.consume_line(br#"{"type":"event_msg","timestamp":"2026-12-10T12:00:02Z","payload":{"type":"task_started","turn_id":"turn-a"}}"#);
+        assert!(session.entry.is_none());
     }
 
     #[test]

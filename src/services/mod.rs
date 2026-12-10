@@ -1,10 +1,12 @@
 pub mod agents;
 pub mod art;
+mod browser_playback;
 pub mod clipboard;
 pub mod downloads;
 pub mod focus;
 pub mod lyrics;
 pub mod perf;
+pub mod song_identification;
 pub mod weather;
 pub mod wifi_share;
 
@@ -117,6 +119,8 @@ pub fn start_all(state: AppStateHandle) {
         })
         .ok();
 
+    browser_playback::start();
+
     // Media & Mic poller
     let media_state = state.clone();
     thread::Builder::new()
@@ -130,9 +134,8 @@ pub fn start_all(state: AppStateHandle) {
             let mut tick = 0u64;
             loop {
                 let mut info = platform::query_media_info();
-                let track_key = info.track_key();
-                let track_changed = track_key != last_track_key;
-                let art_changed = info.art_url != last_art_url;
+                browser_playback::apply_if_fresh(&mut info);
+                let sampled_at = std::time::Instant::now();
                 let raw_pos = info.position_secs;
 
                 let mic_opt = if tick.is_multiple_of(4) {
@@ -151,15 +154,11 @@ pub fn start_all(state: AppStateHandle) {
                 let mut art_missing = false;
                 let mut want_lyrics = true;
                 if let Ok(mut st) = media_state.lock() {
-                    if !track_changed
-                        && info.status == crate::platform::PlaybackStatus::Playing
-                        && (raw_pos - last_raw_pos).abs() < 0.08
-                        && st.media.position_secs > raw_pos
-                    {
-                        info.position_secs = st.media.position_secs;
+                    if st.apply_media_sample(info.clone(), sampled_at, last_raw_pos) {
+                        last_raw_pos = raw_pos;
+                    } else {
+                        info = st.media.clone();
                     }
-                    last_raw_pos = raw_pos;
-                    st.media = info.clone();
                     if let Some(m) = mic_opt {
                         st.mic_call.mic_muted = m;
                         st.mic_call.mic_available = true;
@@ -167,7 +166,7 @@ pub fn start_all(state: AppStateHandle) {
                     if let Some(bat) = battery_opt {
                         st.battery = bat;
                     }
-                    if !info.has_track() && track_changed {
+                    if !info.has_track() && info.track_key() != last_track_key {
                         st.album_art.track_key.clear();
                         st.album_art.rgba = None;
                         st.album_art.backdrop_src_rgba = None;
@@ -180,11 +179,16 @@ pub fn start_all(state: AppStateHandle) {
                     want_lyrics = st.config.show_lyrics;
                 }
 
+                let track_key = info.track_key();
+                let track_changed = track_key != last_track_key;
+                let art_changed = info.art_url != last_art_url;
                 if track_changed {
                     last_track_key = track_key.clone();
                     art_retry_count = 0;
                     art_retry_ticks = 0;
-                    if info.has_track() && want_lyrics {
+                    if info.has_track()
+                        && (want_lyrics || (info.duration_secs <= 0.5 && !info.artist.trim().is_empty()))
+                    {
                         lyrics::fetch_lyrics_async(
                             media_state.clone(),
                             info.artist.clone(),

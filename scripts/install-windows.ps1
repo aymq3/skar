@@ -30,6 +30,7 @@ $WshShell = New-Object -ComObject WScript.Shell
 $Shortcut = $WshShell.CreateShortcut($StartMenu)
 $Shortcut.TargetPath = $ExeDest
 $Shortcut.WorkingDirectory = $InstallDir
+$Shortcut.IconLocation = "$ExeDest,0"
 $Shortcut.Description = "Skar — Lightweight Native Dynamic Island HUD"
 $Shortcut.Save()
 Write-Host "==> Installed Start Menu shortcut: $StartMenu"

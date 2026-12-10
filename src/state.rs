@@ -1,38 +1,37 @@
 use crate::config::AppConfig;
-use crate::platform::{BatteryInfo, GpuTelemetry, MediaInfo, NotificationEntry};
+use crate::platform::{BatteryInfo, GpuTelemetry, MediaInfo, NotificationEntry, PlaybackStatus};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudTab {
     Media,
     Shelf,
     Clipboard,
-    Perf,
-    Focus,
+    Widgets,
     Launcher,
     Downloads,
     Agents,
     Notifications,
+    IdentifySong,
     Settings,
 }
 
 impl HudTab {
-    #[allow(dead_code)]
     pub const ALL: [HudTab; 10] = [
         HudTab::Media,
         HudTab::Shelf,
         HudTab::Clipboard,
-        HudTab::Perf,
-        HudTab::Focus,
+        HudTab::Widgets,
         HudTab::Launcher,
         HudTab::Downloads,
         HudTab::Agents,
         HudTab::Notifications,
+        HudTab::IdentifySong,
         HudTab::Settings,
     ];
 
@@ -41,12 +40,12 @@ impl HudTab {
             HudTab::Media => "Media",
             HudTab::Shelf => "Shelf",
             HudTab::Clipboard => "Clips",
-            HudTab::Perf => "Perf",
-            HudTab::Focus => "Focus",
+            HudTab::Widgets => "Widgets",
             HudTab::Launcher => "Apps",
             HudTab::Downloads => "Downloads",
             HudTab::Agents => "Agents",
             HudTab::Notifications => "Alerts",
+            HudTab::IdentifySong => "Identify song",
             HudTab::Settings => "Style",
         }
     }
@@ -61,6 +60,7 @@ pub struct LyricLine {
 #[derive(Debug, Clone, Default)]
 pub struct LyricsState {
     pub track_key: String,
+    pub duration_secs: Option<f64>,
     pub loading: bool,
     pub synced_lines: Vec<LyricLine>,
     pub plain_lyrics: Option<String>,
@@ -171,7 +171,9 @@ pub struct PerfState {
     pub fps: f32,
     pub cpu_history: VecDeque<f32>,
     pub gpu_history: VecDeque<f32>,
-    pub fps_history: VecDeque<f32>,
+    pub ram_history: VecDeque<f32>,
+    pub network_rx_bps: f64,
+    pub network_tx_bps: f64,
 }
 
 impl Default for PerfState {
@@ -186,7 +188,9 @@ impl Default for PerfState {
             fps: 60.0,
             cpu_history: VecDeque::with_capacity(48),
             gpu_history: VecDeque::with_capacity(48),
-            fps_history: VecDeque::with_capacity(48),
+            ram_history: VecDeque::with_capacity(48),
+            network_rx_bps: 0.0,
+            network_tx_bps: 0.0,
         }
     }
 }
@@ -282,6 +286,10 @@ pub struct AlbumArtState {
 pub struct SharedState {
     pub config: AppConfig,
     pub media: MediaInfo,
+    media_position_at: Instant,
+    media_poll_missing_since: Option<Instant>,
+    media_near_start: bool,
+    pending_media_seek: Option<(f64, Instant)>,
     pub album_art: AlbumArtState,
     pub lyrics: LyricsState,
     pub shelf_files: Vec<ShelfFile>,
@@ -312,6 +320,10 @@ impl SharedState {
         Self {
             config,
             media: MediaInfo::default(),
+            media_position_at: Instant::now(),
+            media_poll_missing_since: None,
+            media_near_start: false,
+            pending_media_seek: None,
             album_art: AlbumArtState::default(),
             lyrics: LyricsState::default(),
             shelf_files: Vec::new(),
@@ -381,6 +393,109 @@ impl SharedState {
         }
     }
 
+    pub fn media_position_secs(&self) -> f64 {
+        let mut position = self.media.position_secs;
+        if self.media.has_track() && self.media.status == PlaybackStatus::Playing {
+            position += self.media_position_at.elapsed().as_secs_f64();
+        }
+        if self.media.duration_secs > 0.5 {
+            position = position.min(self.media.duration_secs);
+        }
+        position.max(0.0)
+    }
+
+    fn set_media_position(&mut self, position: f64) {
+        self.media.position_secs = position;
+        self.media_position_at = Instant::now();
+    }
+
+    pub fn start_media_seek(&mut self, target: f64) {
+        self.set_media_position(target);
+        self.pending_media_seek = Some((target, self.media_position_at));
+    }
+
+    pub fn apply_media_sample(
+        &mut self,
+        mut info: MediaInfo,
+        sampled_at: Instant,
+        previous_raw: f64,
+    ) -> bool {
+        // The OS can briefly lose the current session when tabs change focus.
+        if !info.has_track() && self.media.has_track() {
+            let missing_since = *self.media_poll_missing_since.get_or_insert(sampled_at);
+            if sampled_at.saturating_duration_since(missing_since) < Duration::from_secs(3) {
+                return false;
+            }
+        }
+        self.media_poll_missing_since = None;
+        let same_track = info.has_track()
+            && info.player_name == self.media.player_name
+            && info.track_key() == self.media.track_key();
+        let raw = info.position_secs;
+        let elapsed = if info.status == PlaybackStatus::Playing {
+            sampled_at.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
+        let mut position = raw + elapsed;
+        let expected = self.media_position_secs();
+        let missing_timeline = same_track && info.timeline_missing;
+        if missing_timeline && info.duration_secs <= 0.5 {
+            info.duration_secs = self.media.duration_secs;
+        }
+        // A single zero anchor can appear to advance indefinitely after extrapolation.
+        // Only a new player-supplied position can confirm that the player really restarted.
+        let reported = info.timeline_anchor.map_or(raw, |anchor| anchor.position_secs);
+        let near_start = same_track
+            && !info.timeline_missing
+            && reported <= 3.0
+            && position + 2.0 < expected;
+        let restart_confirmed = match (self.media.timeline_anchor, info.timeline_anchor) {
+            (Some(old), Some(new)) => {
+                new.updated_ticks > old.updated_ticks
+                    && (new.position_secs > old.position_secs + 0.08
+                        || info.status == PlaybackStatus::Paused)
+            }
+            (None, None) => info.status != PlaybackStatus::Playing || raw > previous_raw + 0.08,
+            _ => false,
+        };
+        let wrapped_at_end = self.media.duration_secs > 0.5
+            && expected >= self.media.duration_secs - 1.0
+            && info.duration_secs > 0.5
+            && info.timeline_anchor != self.media.timeline_anchor;
+        let transient_start = near_start
+            && !wrapped_at_end
+            && !(self.media_near_start && restart_confirmed);
+        self.media_near_start = near_start;
+        if let Some((target, requested_at)) = self.pending_media_seek {
+            let age = requested_at.elapsed();
+            // Some sessions briefly report zero or the old position while seeking.
+            let arrived = !info.timeline_missing && sampled_at >= requested_at
+                && position >= target - 1.0
+                && position <= expected.max(target) + 1.5;
+            if same_track && !arrived
+                && (missing_timeline || transient_start || age < Duration::from_secs(5))
+            {
+                position = expected;
+            }
+            if !same_track || arrived || age >= Duration::from_secs(5) {
+                self.pending_media_seek = None;
+            }
+        } else if missing_timeline || transient_start {
+            position = expected;
+        } else if !near_start
+            && same_track
+            && info.status == PlaybackStatus::Playing
+            && self.media.status == PlaybackStatus::Playing
+            && (raw - previous_raw).abs() < 0.08
+        {
+            position = expected.max(raw);
+        }
+        self.media = info;
+        self.set_media_position(position);
+        true
+    }
+
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_message = Some((msg.into(), Instant::now()));
     }
@@ -391,6 +506,145 @@ pub type AppStateHandle = Arc<Mutex<SharedState>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_clock_advances_without_a_hud_frame_and_stops_when_paused() {
+        use crate::platform::PlaybackStatus;
+        use std::time::Duration;
+
+        let mut st = SharedState::new(AppConfig::default());
+        st.media.title = "Pleaser".into();
+        st.media.status = PlaybackStatus::Playing;
+        st.set_media_position(43.0);
+        st.media_position_at -= Duration::from_secs(8);
+        assert!(st.media_position_secs() >= 51.0);
+        assert_eq!(st.media.position_secs, 43.0);
+        st.media.duration_secs = 49.0;
+        assert_eq!(st.media_position_secs(), 49.0);
+        st.media.status = PlaybackStatus::Paused;
+        assert_eq!(st.media_position_secs(), 43.0);
+    }
+
+    #[test]
+    fn seek_keeps_requested_position_through_a_zero_timeline_sample() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.media.title = "Pleaser".into();
+        st.media.player_name = "Browser".into();
+        st.media.status = PlaybackStatus::Playing;
+        st.set_media_position(43.0);
+        let mut sample = st.media.clone();
+        let before_seek = Instant::now();
+        st.start_media_seek(92.0);
+        st.apply_media_sample(sample.clone(), before_seek, 43.0);
+        assert!(st.media_position_secs() >= 92.0);
+
+        sample.position_secs = 0.0;
+        st.apply_media_sample(sample.clone(), Instant::now(), 43.0);
+        assert!(st.media_position_secs() >= 92.0);
+        assert!(st.pending_media_seek.is_some());
+
+        sample.position_secs = 92.5;
+        st.apply_media_sample(sample.clone(), Instant::now(), 0.0);
+        assert!(st.media_position_secs() >= 92.5);
+        assert!(st.pending_media_seek.is_none());
+
+        st.start_media_seek(0.0);
+        sample.position_secs = 0.0;
+        sample.status = PlaybackStatus::Paused;
+        st.apply_media_sample(sample, Instant::now(), 92.5);
+        assert_eq!(st.media_position_secs(), 0.0);
+        assert!(st.pending_media_seek.is_none());
+    }
+
+    #[test]
+    fn new_track_cancels_pending_seek() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.media.title = "Pleaser".into();
+        st.start_media_seek(92.0);
+
+        let next = MediaInfo {
+            title: "Next track".into(),
+            ..Default::default()
+        };
+        st.apply_media_sample(next, Instant::now(), 43.0);
+        assert!(st.pending_media_seek.is_none());
+        assert_eq!(st.media_position_secs(), 0.0);
+    }
+
+    #[test]
+    fn playback_ignores_a_missing_timeline_or_one_near_zero_sample() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.media = MediaInfo {
+            title: "Pleaser".into(),
+            status: PlaybackStatus::Playing,
+            position_secs: 43.0,
+            duration_secs: 188.0,
+            ..Default::default()
+        };
+        let mut sample = st.media.clone();
+        sample.position_secs = 0.0;
+        sample.duration_secs = 0.0;
+        sample.timeline_missing = true;
+        for _ in 0..3 {
+            assert!(st.apply_media_sample(sample.clone(), Instant::now(), 0.0));
+            assert!(st.media_position_secs() >= 43.0);
+            assert_eq!(st.media.duration_secs, 188.0);
+        }
+
+        sample.timeline_missing = false;
+        for _ in 0..3 {
+            assert!(st.apply_media_sample(sample.clone(), Instant::now(), 0.0));
+            assert!(st.media_position_secs() >= 43.0);
+        }
+
+        // A genuine external restart supplies another near-start reading next poll.
+        sample.position_secs = 1.0;
+        assert!(st.apply_media_sample(sample, Instant::now(), 0.0));
+        assert!((1.0..1.1).contains(&st.media_position_secs()));
+    }
+
+    #[test]
+    fn playback_keeps_the_track_through_a_brief_session_gap() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.media = MediaInfo {
+            title: "Pleaser".into(),
+            status: PlaybackStatus::Playing,
+            position_secs: 43.0,
+            ..Default::default()
+        };
+        let first = Instant::now();
+        assert!(!st.apply_media_sample(MediaInfo::default(), first, 43.0));
+        assert!(!st.apply_media_sample(MediaInfo::default(), first + Duration::from_secs(2), 43.0));
+        assert_eq!(st.media.title, "Pleaser");
+        assert!(st.media_position_secs() >= 43.0);
+        assert!(st.apply_media_sample(MediaInfo::default(), first + Duration::from_secs(3), 43.0));
+        assert!(!st.media.has_track());
+    }
+
+    #[test]
+    fn old_zero_anchor_stays_rejected_as_its_projected_time_grows() {
+        use crate::platform::TimelineAnchor;
+
+        let mut st = SharedState::new(AppConfig::default());
+        st.media = MediaInfo {
+            title: "Playing track".into(),
+            status: PlaybackStatus::Playing,
+            position_secs: 80.0,
+            ..Default::default()
+        };
+        let mut sample = st.media.clone();
+        sample.timeline_anchor = Some(TimelineAnchor { position_secs: 0.0, updated_ticks: 100 });
+        for projected in [0.0, 1.0, 4.0, 20.0] {
+            sample.position_secs = projected;
+            assert!(st.apply_media_sample(sample.clone(), Instant::now(), projected - 1.0));
+            assert!(st.media_position_secs() >= 80.0);
+        }
+
+        sample.timeline_anchor = Some(TimelineAnchor { position_secs: 2.0, updated_ticks: 200 });
+        sample.position_secs = 2.0;
+        assert!(st.apply_media_sample(sample, Instant::now(), 20.0));
+        assert!((2.0..3.0).contains(&st.media_position_secs()));
+    }
 
     #[test]
     fn lyrics_active_line_lookup() {

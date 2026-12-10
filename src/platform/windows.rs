@@ -3,7 +3,7 @@
 use crate::config::{HudShape, ThemeKind};
 use crate::platform::{
     BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, NotificationEntry,
-    PlatformEvent, PlaybackStatus, SystemAction,
+    PlatformEvent, PlaybackStatus, SystemAction, TimelineAnchor,
 };
 use chrono::Local;
 use std::collections::HashSet;
@@ -16,7 +16,7 @@ use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
-use windows::core::{PCSTR, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionMediaProperties,
@@ -28,15 +28,16 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWCP_DONOTROUND,
+    DWMSBT_NONE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, ClientToScreen, CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC,
+    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, ROP_CODE, SRCCOPY,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -46,7 +47,6 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_SZ,
@@ -63,12 +63,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, GetWindowLongW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    GetWindowLongW, GetWindowThreadProcessId, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
-    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE,
     WM_COMMAND, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_USER,
     WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
 };
@@ -100,9 +100,42 @@ struct SystemPowerStatus {
     battery_full_life_time: u32,
 }
 
+#[repr(C)]
+struct OsVersionInfo {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform_id: u32,
+    service_pack: [u16; 128],
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+}
+
+fn supports_capture_exclusion() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut info = OsVersionInfo {
+            size: std::mem::size_of::<OsVersionInfo>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform_id: 0,
+            service_pack: [0; 128],
+        };
+        // Older Windows builds treat EXCLUDEFROMCAPTURE as WDA_MONITOR, which
+        // leaves a black rectangle in place of the HUD in screen captures.
+        (unsafe { RtlGetVersion(&mut info) }) == 0
+            && (info.major, info.build) >= (10, 19041)
+    })
 }
 
 pub fn query_battery_info() -> BatteryInfo {
@@ -137,15 +170,76 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 }
 
 pub fn get_primary_monitor() -> MonitorGeometry {
+    monitor_geometry(POINT::default(), MONITOR_DEFAULTTOPRIMARY).unwrap_or_default()
+}
+
+pub fn get_monitor_at_cursor() -> MonitorGeometry {
+    get_cursor_pos()
+        .and_then(|(x, y)| monitor_geometry(POINT { x, y }, MONITOR_DEFAULTTONEAREST))
+        .unwrap_or_else(get_primary_monitor)
+}
+
+fn monitor_geometry(
+    point: POINT,
+    flags: windows::Win32::Graphics::Gdi::MONITOR_FROM_FLAGS,
+) -> Option<MonitorGeometry> {
     unsafe {
-        let width = GetSystemMetrics(SM_CXSCREEN);
-        let height = GetSystemMetrics(SM_CYSCREEN);
-        MonitorGeometry {
-            x: 0,
-            y: 0,
-            width: if width > 0 { width } else { 1920 },
-            height: if height > 0 { height } else { 1080 },
+        let handle = MonitorFromPoint(point, flags);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(handle, &mut info).as_bool() {
+            return None;
         }
+        let rect = info.rcMonitor;
+        Some(MonitorGeometry {
+            x: rect.left,
+            y: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        })
+    }
+}
+
+pub(crate) fn own_window(title: &str) -> Option<HWND> {
+    let wide = to_wide(title);
+    unsafe {
+        let hwnd = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())).ok()?;
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid == std::process::id()).then_some(hwnd)
+    }
+}
+
+pub fn get_window_client_origin(title: &str) -> Option<(i32, i32)> {
+    let hwnd = own_window(title)?;
+    let mut origin = POINT::default();
+    if unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool() {
+        Some((origin.x, origin.y))
+    } else {
+        None
+    }
+}
+
+pub fn set_window_clip(title: &str, [left, top, right, bottom]: [i32; 4]) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+
+    let Some(hwnd) = own_window(title) else {
+        return false;
+    };
+    unsafe {
+        let region = CreateRectRgn(left, top, right, bottom);
+        if region.is_invalid() {
+            return false;
+        }
+        // The GL frame redraws this window. Avoid a separate GDI redraw while animating.
+        // Windows owns the region on success.
+        if SetWindowRgn(hwnd, region, false) != 0 {
+            return true;
+        }
+        let _ = DeleteObject(region);
+        false
     }
 }
 
@@ -155,15 +249,11 @@ pub fn configure_hud_window(
     _shape: HudShape,
     fullscreen_overlay: bool,
 ) {
-    let wide = to_wide(title);
+    let Some(hwnd) = own_window(title) else {
+        CAPTURE_EXCLUDED.store(false, Ordering::Relaxed);
+        return;
+    };
     unsafe {
-        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) else {
-            return;
-        };
-        if hwnd.0.is_null() {
-            return;
-        }
-
         // Hide from taskbar / Alt-Tab and toggle topmost cleanly
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         let mut new_ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
@@ -197,33 +287,52 @@ pub fn configure_hud_window(
             std::mem::size_of_val(&corner_pref) as u32,
         );
 
-        // Exclude Skar from screen capture (Win10 2004+ / Win11) so BitBlt captures live
-        // windows & wallpaper behind it with ZERO self-capture for real optical Liquid Glass!
-        let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        let excluded = theme == ThemeKind::LiquidGlass
+            && supports_capture_exclusion()
+            && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+        if !excluded {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        }
         CAPTURE_EXCLUDED.store(excluded, Ordering::Relaxed);
 
-        // When WDA_EXCLUDEFROMCAPTURE succeeds, disable DWM rectangular acrylic so our custom
-        // optical SDF refraction paints cleanly inside rounded + concave-ear corners.
-        let backdrop = match theme {
-            ThemeKind::LiquidGlass if !excluded => DWMSBT_TRANSIENTWINDOW,
-            _ => DWMSBT_NONE,
-        };
-        let dwm_res = DwmSetWindowAttribute(
+        // The HUD's own masked backdrop keeps the transparent area outside the
+        // notch or pill clear, including when capture is unavailable.
+        let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const _,
-            std::mem::size_of_val(&backdrop) as u32,
+            &DWMSBT_NONE as *const _ as *const _,
+            std::mem::size_of_val(&DWMSBT_NONE) as u32,
         );
-        if dwm_res.is_err() && !excluded {
-            apply_win10_accent(hwnd, theme);
-        }
     }
 }
 
 pub fn capture_desktop_backdrop(x: i32, y: i32, w: u32, h: u32) -> Option<(u32, u32, Vec<u8>)> {
-    if !CAPTURE_EXCLUDED.load(Ordering::Relaxed) || w == 0 || h == 0 {
+    if !CAPTURE_EXCLUDED.load(Ordering::Relaxed) {
         return None;
     }
+    capture_desktop_region(x, y, w, h)
+}
+
+/// Read a physical region of the virtual desktop into a top-down RGBA buffer.
+pub fn capture_desktop_region(x: i32, y: i32, w: u32, h: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let width = i32::try_from(w).ok()?;
+    let height = i32::try_from(h).ok()?;
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if len == 0 || len > isize::MAX as usize {
+        return None;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     unsafe {
         let screen_dc = GetDC(HWND::default());
         if screen_dc.is_invalid() {
@@ -234,57 +343,34 @@ pub fn capture_desktop_backdrop(x: i32, y: i32, w: u32, h: u32) -> Option<(u32, 
             ReleaseDC(HWND::default(), screen_dc);
             return None;
         }
-        let bmp = CreateCompatibleBitmap(screen_dc, w as i32, h as i32);
-        if bmp.is_invalid() {
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND::default(), screen_dc);
-            return None;
-        }
-        let old = SelectObject(mem_dc, bmp);
-        let blt_ok = BitBlt(mem_dc, 0, 0, w as i32, h as i32, screen_dc, x, y, SRCCOPY).is_ok();
-        // Deselect bitmap BEFORE calling GetDIBits (required by Win32 GDI spec!)
-        SelectObject(mem_dc, old);
-
-        let mut out = None;
-        let byte_len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4));
-        if blt_ok {
-            if let Some(len) = byte_len {
-                let mut bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: w as i32,
-                        biHeight: -(h as i32), // top-down DIB
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut bgra = vec![0u8; len];
-                let rows = GetDIBits(
-                    mem_dc,
-                    bmp,
-                    0,
-                    h,
-                    Some(bgra.as_mut_ptr() as *mut _),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                );
-                if rows > 0 {
-                    let mut rgba = Vec::with_capacity(bgra.len());
-                    for px in bgra.as_chunks::<4>().0.iter() {
-                        rgba.push(px[2]);
-                        rgba.push(px[1]);
-                        rgba.push(px[0]);
-                        rgba.push(255);
-                    }
-                    out = Some((w, h, rgba));
+        let out = (|| {
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                screen_dc, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0,
+            ).ok()?;
+            let old = SelectObject(mem_dc, bitmap);
+            let result = if !old.is_invalid() && !bits.is_null()
+                && BitBlt(
+                    mem_dc, 0, 0, width, height, screen_dc, x, y,
+                    ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+                ).is_ok()
+                && GdiFlush().as_bool()
+            {
+                let mut rgba = std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
+                for pixel in rgba.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                    pixel[3] = 255;
                 }
+                Some((w, h, rgba))
+            } else {
+                None
+            };
+            if !old.is_invalid() {
+                let _ = SelectObject(mem_dc, old);
             }
-        }
-
-        let _ = DeleteObject(bmp);
+            let _ = DeleteObject(bitmap);
+            result
+        })();
         let _ = DeleteDC(mem_dc);
         ReleaseDC(HWND::default(), screen_dc);
         out
@@ -293,68 +379,16 @@ pub fn capture_desktop_backdrop(x: i32, y: i32, w: u32, h: u32) -> Option<(u32, 
 
 #[allow(dead_code)]
 pub fn set_window_bounds_atomic(title: &str, x: i32, y: i32, w: u32, h: u32) {
-    let wide = to_wide(title);
+    let Some(hwnd) = own_window(title) else {
+        return;
+    };
     unsafe {
-        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) else {
-            return;
-        };
-        if hwnd.0.is_null() {
-            return;
-        }
         let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
         if w == 0 || h == 0 {
             flags |= SWP_NOSIZE;
         }
         let _ = SetWindowPos(hwnd, HWND::default(), x, y, w as i32, h as i32, flags);
     }
-}
-
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: u32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: u32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttribData {
-    attrib: u32,
-    pv_data: *mut std::ffi::c_void,
-    cb_data: usize,
-}
-
-unsafe fn apply_win10_accent(hwnd: HWND, theme: ThemeKind) {
-    const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_DISABLED: u32 = 0;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-
-    let user32 = to_wide("user32.dll");
-    let Ok(hmod) = GetModuleHandleW(PCWSTR(user32.as_ptr())) else {
-        return;
-    };
-    let Some(proc_fn) = GetProcAddress(hmod, PCSTR(c"SetWindowCompositionAttribute".as_ptr() as *const u8)) else {
-        return;
-    };
-    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-    let set_wca: SetWcaFn = std::mem::transmute(proc_fn);
-
-    let (state, color) = match theme {
-        ThemeKind::LiquidGlass => (ACCENT_ENABLE_ACRYLICBLURBEHIND, 0x7820_1612u32),
-        _ => (ACCENT_DISABLED, 0),
-    };
-    let mut policy = AccentPolicy {
-        accent_state: state,
-        accent_flags: 2,
-        gradient_color: color,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttribData {
-        attrib: WCA_ACCENT_POLICY,
-        pv_data: &mut policy as *mut _ as *mut std::ffi::c_void,
-        cb_data: std::mem::size_of::<AccentPolicy>(),
-    };
-    let _ = set_wca(hwnd, &mut data);
 }
 
 pub fn start_platform_services(event_tx: Sender<PlatformEvent>) {
@@ -690,34 +724,37 @@ fn read_smtc_session_info(
         })
         .unwrap_or_default();
 
-    let (position_secs, duration_secs) = session
+    let (position_secs, duration_secs, timeline_missing, timeline_anchor) = session
         .GetTimelineProperties()
         .ok()
         .map(|tl| {
-            let mut pos = tl
+            let reported_pos = tl
                 .Position()
-                .map(|t| t.Duration as f64 / 10_000_000.0)
-                .unwrap_or(0.0);
+                .ok()
+                .map(|t| t.Duration as f64 / 10_000_000.0);
+            let mut pos = reported_pos.unwrap_or(0.0);
+            let updated = tl.LastUpdatedTime().ok().filter(|t| t.UniversalTime > 0);
+            let anchor = reported_pos.zip(updated).map(|(position_secs, updated)| TimelineAnchor {
+                position_secs,
+                updated_ticks: updated.UniversalTime,
+            });
+            let missing = reported_pos.is_none() || (pos == 0.0 && updated.is_none());
             let end = tl
                 .EndTime()
                 .map(|t| t.Duration as f64 / 10_000_000.0)
                 .unwrap_or(0.0);
             // Browsers (e.g. music.youtube.com on Chrome/Edge) only push SMTC Position on seek/play,
             // so extrapolate elapsed time from LastUpdatedTime while actively Playing!
-            if status == PlaybackStatus::Playing {
-                if let Ok(updated) = tl.LastUpdatedTime() {
-                    if updated.UniversalTime > 0 {
-                        if let Ok(unix_dur) =
-                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        {
-                            let now_ticks = (unix_dur.as_secs() as i64 + 11_644_473_600)
-                                * 10_000_000
-                                + (unix_dur.subsec_nanos() as i64 / 100);
-                            let elapsed =
-                                (now_ticks - updated.UniversalTime) as f64 / 10_000_000.0;
-                            if elapsed > 0.0 && elapsed < 3600.0 {
-                                pos += elapsed;
-                            }
+            if status == PlaybackStatus::Playing && !missing {
+                if let Some(updated) = updated {
+                    if let Ok(unix_dur) =
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    {
+                        let now_ticks = (unix_dur.as_secs() as i64 + 11_644_473_600) * 10_000_000
+                            + (unix_dur.subsec_nanos() as i64 / 100);
+                        let elapsed = (now_ticks - updated.UniversalTime) as f64 / 10_000_000.0;
+                        if elapsed > 0.0 && elapsed < 3600.0 {
+                            pos += elapsed;
                         }
                     }
                 }
@@ -727,9 +764,9 @@ fn read_smtc_session_info(
             } else {
                 pos.max(0.0)
             };
-            (pos, end.max(0.0))
+            (pos, end.max(0.0), missing, anchor)
         })
-        .unwrap_or((0.0, 0.0));
+        .unwrap_or((0.0, 0.0, true, None));
 
     MediaInfo {
         title,
@@ -738,6 +775,8 @@ fn read_smtc_session_info(
         player_name,
         status,
         position_secs,
+        timeline_missing,
+        timeline_anchor,
         duration_secs,
         art_url: None,
     }
@@ -1114,7 +1153,7 @@ pub fn install_app_menu_shortcut() -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let script = format!(
         "$s=(New-Object -COM WScript.Shell).CreateShortcut(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Skar.lnk\");\
-         $s.TargetPath='{}';$s.Description='Skar Dynamic Island HUD';$s.Save()",
+         $s.TargetPath='{}';$s.IconLocation=$s.TargetPath+',0';$s.Description='Skar Dynamic Island HUD';$s.Save()",
         exe.replace('\'', "''")
     );
     let status = Command::new("powershell")
@@ -1126,5 +1165,49 @@ pub fn install_app_menu_shortcut() -> Result<String, String> {
         Ok("Installed Start Menu shortcut (Skar.lnk)".into())
     } else {
         Err("Failed to create Start Menu shortcut".into())
+    }
+}
+
+#[cfg(test)]
+mod window_clip_tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, WS_POPUP};
+
+    #[test]
+    fn clipping_the_pill_keeps_the_native_canvas_size() {
+        const TITLE: &str = "Skar window clip test";
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        unsafe {
+            let hwnd = TestWindow(CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Skar window clip test"),
+                WS_POPUP,
+                0, 0, 472, 258,
+                None, None, None, None,
+            ).unwrap());
+            let mut initial = RECT::default();
+            GetClientRect(hwnd.0, &mut initial).unwrap();
+
+            for clip in [[116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
+                assert!(set_window_clip(TITLE, clip));
+                let mut clipped = RECT::default();
+                GetWindowRgnBox(hwnd.0, &mut clipped);
+                assert_eq!([clipped.left, clipped.top, clipped.right, clipped.bottom], clip);
+
+                let mut client = RECT::default();
+                GetClientRect(hwnd.0, &mut client).unwrap();
+                assert_eq!(client, initial);
+            }
+        }
     }
 }

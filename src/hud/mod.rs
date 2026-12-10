@@ -1,16 +1,18 @@
 pub mod agents_tab;
+mod backdrop;
 pub mod clipboard_tab;
 pub mod compact;
+mod dashboard;
 pub mod downloads_tab;
-pub mod focus_tab;
 pub mod icons;
+mod identify_tab;
 pub mod launcher_tab;
 pub mod media_tab;
 pub mod notifications_tab;
-pub mod perf_tab;
 #[allow(dead_code)]
 pub mod settings_tab;
 pub mod settings_window;
+mod screen_search;
 pub mod shelf_tab;
 pub mod widgets;
 
@@ -19,21 +21,13 @@ use crate::platform::{self, MonitorGeometry, PlaybackStatus};
 use crate::state::{AppStateHandle, HudTab};
 use crate::theme::ThemePalette;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2, ViewportCommand};
-use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 pub const WINDOW_TITLE: &str = "Skar";
-
-struct GlassJob {
-    cap_x: i32,
-    cap_y: i32,
-    cap_w: u32,
-    cap_h: u32,
-    frost_pct: f32,
-    opacity_pct: f32,
-}
-
-type GlassResult = (i32, i32, u32, u32, u32, u32, Vec<u8>);
+const EXPANDED_WIDTH: f32 = 432.0;
+const MAX_EXPANDED_HEIGHT: f32 = dashboard::PANEL_HEIGHT;
+#[cfg(target_os = "windows")]
+pub const WINDOW_CANVAS_SIZE: Vec2 = Vec2::new(EXPANDED_WIDTH + 40.0, MAX_EXPANDED_HEIGHT + 22.0);
 
 pub struct SkarApp {
     state: AppStateHandle,
@@ -53,12 +47,7 @@ pub struct SkarApp {
     album_tex: Option<TextureHandle>,
     album_blur_tex: Option<TextureHandle>,
     album_tex_rev: u64,
-    glass_backdrop_tex: Option<TextureHandle>,
-    glass_backdrop_rect: Option<(i32, i32, u32, u32)>,
-    glass_backdrop_params: (f32, f32),
-    glass_backdrop_at: Instant,
-    glass_req_tx: SyncSender<GlassJob>,
-    glass_res_rx: Receiver<GlassResult>,
+    glass_backdrop: backdrop::Backdrop,
     collapse_wait_pointer_leave: bool,
     last_pin_open: bool,
     temp_raised_for_hover: bool,
@@ -66,53 +55,32 @@ pub struct SkarApp {
     hover_entered_at: Option<Instant>,
     last_hovered_at: Option<Instant>,
     last_state_flip_at: Instant,
+    #[cfg(not(target_os = "windows"))]
     collapse_settled_at: Option<Instant>,
     last_center_check_at: Instant,
     last_frame_at: Instant,
     fps_smooth: f32,
-    last_window_rect: Option<(f32, f32, f32, f32)>,
+    last_window_rect: Option<(f32, f32, f32, f32, f32)>,
+    #[cfg(target_os = "windows")]
+    last_window_clip: Option<[i32; 4]>,
     #[cfg(target_os = "linux")]
     last_linux_pos: Option<(i32, i32)>,
     last_shell_rect: Option<Rect>,
     window_configured_once: bool,
     startup_frames: u32,
     clipboard_ui: clipboard_tab::ClipboardUiState,
-    perf_ui: perf_tab::PerfUiState,
+    dashboard_ui: dashboard::DashboardUi,
     launcher_ui: launcher_tab::LauncherUiState,
     settings_win: settings_window::SettingsWindowState,
+    identify_ui: identify_tab::IdentifyUi,
+    search_screen: screen_search::SearchScreen,
+    body_tab: HudTab,
+    tab_changed_at: Instant,
 }
 
 impl SkarApp {
-    pub fn new(state: AppStateHandle) -> Self {
+    pub fn new(state: AppStateHandle, ctx: &egui::Context) -> Self {
         let monitor = platform::get_primary_monitor();
-        let (glass_req_tx, glass_req_rx) = mpsc::sync_channel::<GlassJob>(1);
-        let (glass_res_tx, glass_res_rx) = mpsc::channel::<GlassResult>();
-        std::thread::Builder::new()
-            .name("liquid-glass-worker".into())
-            .spawn(move || {
-                while let Ok(job) = glass_req_rx.recv() {
-                    if let Some((bw, bh, brgba)) = platform::capture_desktop_backdrop(
-                        WINDOW_TITLE,
-                        job.cap_x,
-                        job.cap_y,
-                        job.cap_w,
-                        job.cap_h,
-                    ) {
-                        if let Some((tw, th, trgba)) = crate::theme::build_liquid_glass_texture(
-                            bw,
-                            bh,
-                            &brgba,
-                            job.frost_pct,
-                            job.opacity_pct,
-                        ) {
-                            let _ = glass_res_tx.send((
-                                job.cap_x, job.cap_y, job.cap_w, job.cap_h, tw, th, trgba,
-                            ));
-                        }
-                    }
-                }
-            })
-            .ok();
         Self {
             state,
             active_tab: HudTab::Media,
@@ -131,14 +99,7 @@ impl SkarApp {
             album_tex: None,
             album_blur_tex: None,
             album_tex_rev: 0,
-            glass_backdrop_tex: None,
-            glass_backdrop_rect: None,
-            glass_backdrop_params: (-1.0, -1.0),
-            glass_backdrop_at: Instant::now()
-                .checked_sub(Duration::from_secs(10))
-                .unwrap_or_else(Instant::now),
-            glass_req_tx,
-            glass_res_rx,
+            glass_backdrop: backdrop::Backdrop::new(ctx.clone()),
             collapse_wait_pointer_leave: false,
             last_pin_open: false,
             temp_raised_for_hover: false,
@@ -146,20 +107,27 @@ impl SkarApp {
             hover_entered_at: None,
             last_hovered_at: None,
             last_state_flip_at: Instant::now(),
+            #[cfg(not(target_os = "windows"))]
             collapse_settled_at: Instant::now().checked_sub(Duration::from_secs(1)),
             last_center_check_at: Instant::now(),
             last_frame_at: Instant::now(),
             fps_smooth: 60.0,
             last_window_rect: None,
+            #[cfg(target_os = "windows")]
+            last_window_clip: None,
             #[cfg(target_os = "linux")]
             last_linux_pos: None,
             last_shell_rect: None,
             window_configured_once: false,
             startup_frames: 0,
             clipboard_ui: clipboard_tab::ClipboardUiState::default(),
-            perf_ui: perf_tab::PerfUiState::default(),
+            dashboard_ui: dashboard::DashboardUi::default(),
             launcher_ui: launcher_tab::LauncherUiState::default(),
             settings_win: settings_window::SettingsWindowState::default(),
+            identify_ui: identify_tab::IdentifyUi::default(),
+            search_screen: screen_search::SearchScreen::default(),
+            body_tab: HudTab::Media,
+            tab_changed_at: Instant::now(),
         }
     }
 }
@@ -171,12 +139,22 @@ impl eframe::App for SkarApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.identify_ui.poll(ctx);
+        self.search_screen.show(ctx);
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame_at).as_secs_f32().clamp(0.001, 0.25);
         self.last_frame_at = now;
         let inst_fps = (1.0 / dt).clamp(1.0, 240.0);
         self.fps_smooth = self.fps_smooth * 0.88 + inst_fps * 0.12;
         self.startup_frames = self.startup_frames.saturating_add(1);
+
+        #[cfg(target_os = "windows")]
+        let audit_position = now.duration_since(self.last_center_check_at) >= Duration::from_millis(400);
+        #[cfg(target_os = "windows")]
+        if audit_position {
+            self.last_center_check_at = now;
+            self.monitor = platform::get_primary_monitor();
+        }
 
         // Detect drag-and-drop files
         let (hovered_files, dropped_paths) = ctx.input(|i| {
@@ -207,32 +185,38 @@ impl eframe::App for SkarApp {
         let mut should_close = false;
         let mut is_animating = false;
         let mut need_media_repaint = false;
-        let mut compact_w = 200.0f32;
+        #[cfg(not(target_os = "windows"))]
+        let mut target_compact_w = 200.0f32;
         let mut compact_h = 28.0f32;
-        let expanded_w = 432.0f32;
+        let expanded_w = EXPANDED_WIDTH;
         let target_panel_h = match self.active_tab {
             HudTab::Media => 200.0f32,
             HudTab::Shelf => 196.0f32,
             HudTab::Clipboard => 212.0f32,
-            HudTab::Perf => 210.0f32,
-            HudTab::Focus => 196.0f32,
+            HudTab::Widgets => dashboard::PANEL_HEIGHT,
             HudTab::Launcher => 206.0f32,
             HudTab::Downloads => 208.0f32,
-            HudTab::Agents => 212.0f32,
+            HudTab::Agents => 242.0f32,
             HudTab::Notifications => 212.0f32,
+            HudTab::IdentifySong => 232.0f32,
             HudTab::Settings => 196.0f32,
         };
-        let max_expanded_h = 216.0f32;
+        let max_expanded_h = MAX_EXPANDED_HEIGHT;
         let mut shape = HudShape::Notch;
         let mut top_offset = 0.0f32;
         let mut visible = true;
         let mut configure_args = None;
         let mut always_on_top_pref = true;
+        #[cfg(not(target_os = "windows"))]
         let mut current_theme = ThemeKind::Black;
 
         if let Ok(mut st) = self.state.lock() {
+            self.dashboard_ui.poll(ctx, &mut st.config);
             always_on_top_pref = st.config.fullscreen_overlay_mode;
-            current_theme = st.config.theme;
+            #[cfg(not(target_os = "windows"))]
+            {
+                current_theme = st.config.theme;
+            }
             compact_h = st.config.compact_height_px.clamp(22.0, 44.0);
             if st.quit_requested {
                 should_close = true;
@@ -266,11 +250,6 @@ impl eframe::App for SkarApp {
                 st.set_status("Added file(s) to shelf");
             }
 
-            if st.media.status == PlaybackStatus::Playing && st.media.duration_secs > 0.5 {
-                st.media.position_secs =
-                    (st.media.position_secs + dt as f64).min(st.media.duration_secs);
-            }
-
             // Global cursor screen-edge hover detection when Always on Top is disabled:
             // hovering over the notch's usual top-center location temporarily raises & opens it!
             let mut pointer_in_shell = pointer_in_shell;
@@ -301,6 +280,7 @@ impl eframe::App for SkarApp {
                             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
                                 egui::WindowLevel::AlwaysOnTop,
                             ));
+                            #[cfg(not(target_os = "windows"))]
                             platform::configure_hud_window(
                                 WINDOW_TITLE,
                                 st.config.theme,
@@ -386,6 +366,13 @@ impl eframe::App for SkarApp {
                 (195.0f32, 27.93f32)
             };
             let mut rem_dt = dt.min(0.05);
+            if st.config.reduce_motion {
+                self.spring_pos = target_anim;
+                self.spring_vel = 0.0;
+                self.panel_h_pos = target_panel_h;
+                self.panel_h_vel = 0.0;
+                rem_dt = 0.0;
+            }
             while rem_dt > 0.0001 {
                 let step = rem_dt.min(0.008);
                 rem_dt -= step;
@@ -482,7 +469,7 @@ impl eframe::App for SkarApp {
                 }
             }
 
-            compact_w = if st.active_toast.is_some() {
+            let compact_w = if st.active_toast.is_some() {
                 316.0
             } else {
                 let playing_now =
@@ -510,13 +497,21 @@ impl eframe::App for SkarApp {
                 // Always stay narrower than expanded_w (432) so expanding NEVER shrinks the pill!
                 w.min(expanded_w - 24.0)
             };
+            #[cfg(not(target_os = "windows"))]
+            {
+                target_compact_w = compact_w;
+            }
 
             // Spring compact_w smoothly so toasts / live activities morph instead of snapping!
             let cw_dt = dt.min(0.033);
-            let cw_accel = (compact_w - self.compact_w_pos) * 280.0 - self.compact_w_vel * 34.0;
-            self.compact_w_vel += cw_accel * cw_dt;
-            self.compact_w_pos += self.compact_w_vel * cw_dt;
-            if (compact_w - self.compact_w_pos).abs() < 0.4 && self.compact_w_vel.abs() < 0.8 {
+            if !st.config.reduce_motion {
+                let cw_accel = (compact_w - self.compact_w_pos) * 280.0 - self.compact_w_vel * 34.0;
+                self.compact_w_vel += cw_accel * cw_dt;
+                self.compact_w_pos += self.compact_w_vel * cw_dt;
+            }
+            if st.config.reduce_motion
+                || ((compact_w - self.compact_w_pos).abs() < 0.4 && self.compact_w_vel.abs() < 0.8)
+            {
                 self.compact_w_pos = compact_w;
                 self.compact_w_vel = 0.0;
             } else if !self.expanded {
@@ -529,7 +524,8 @@ impl eframe::App for SkarApp {
                 HudShape::FloatingIsland => st.config.top_offset_px,
             };
 
-            if st.style_dirty || (!self.window_configured_once && self.startup_frames >= 6) {
+            let window_ready = cfg!(target_os = "windows") || self.startup_frames >= 6;
+            if st.style_dirty || (!self.window_configured_once && window_ready) {
                 st.style_dirty = false;
                 self.window_configured_once = true;
                 configure_args = Some((
@@ -556,70 +552,74 @@ impl eframe::App for SkarApp {
             return;
         }
 
-        // CRITICAL ANTI-SEIZURE RULE:
-        // `use_compact_window` MUST ONLY depend on `self.expanded` and `self.spring_pos` (plus a
-        // 160ms settle debounce). NEVER tie OS window resizing to `is_animating` (which is true
-        // during album-art color fades and 150ms hover dwell) — otherwise song changes & hovers
-        // cause the OS window to jump between compact and expanded!
         let ear_pad = if shape == HudShape::Notch { 14.0 } else { 8.0 };
-        let bot_pad = 10.0;
         let fully_collapsed = !self.expanded && self.spring_pos <= 0.002;
-        if fully_collapsed {
-            self.collapse_settled_at.get_or_insert(now);
-        } else {
-            self.collapse_settled_at = None;
-        }
-        let use_compact_window = self
-            .collapse_settled_at
-            .map(|t| now.duration_since(t) >= Duration::from_millis(160))
-            .unwrap_or(false);
-        if fully_collapsed && !use_compact_window {
-            is_animating = true;
-        }
         // When Always on Top is disabled and we temporarily raised the HUD on hover,
         // tuck it cleanly back behind normal windows once collapsed!
         if fully_collapsed && self.temp_raised_for_hover && !always_on_top_pref && !pointer_in_shell
         {
             self.temp_raised_for_hover = false;
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            #[cfg(not(target_os = "windows"))]
             platform::configure_hud_window(WINDOW_TITLE, current_theme, shape, false);
         }
-        let win_w = if use_compact_window {
-            (compact_w + ear_pad * 2.0).round()
-        } else {
-            (expanded_w + ear_pad * 2.0 + 12.0).round()
-        };
-        let win_h = if use_compact_window {
-            (compact_h + bot_pad).round()
-        } else {
-            (max_expanded_h + bot_pad + 8.0).round()
+        // Keep the Windows GL surface at one size through both directions of the morph.
+        #[cfg(target_os = "windows")]
+        let (win_w, win_h) = (WINDOW_CANVAS_SIZE.x, WINDOW_CANVAS_SIZE.y);
+        #[cfg(not(target_os = "windows"))]
+        let (win_w, win_h) = {
+            let settled = if fully_collapsed {
+                now.duration_since(*self.collapse_settled_at.get_or_insert(now))
+                    >= Duration::from_millis(160)
+            } else {
+                self.collapse_settled_at = None;
+                false
+            };
+            if fully_collapsed && !settled {
+                is_animating = true;
+            }
+            if settled {
+                ((target_compact_w + ear_pad * 2.0).round(), (compact_h + 10.0).round())
+            } else {
+                ((expanded_w + ear_pad * 2.0 + 12.0).round(), (max_expanded_h + 18.0).round())
+            }
         };
 
         let ppp = ctx.pixels_per_point().max(0.5);
-        let mon_x = self.monitor.x as f32 / ppp;
-        let mon_y = self.monitor.y as f32 / ppp;
-        let mon_w = self.monitor.width as f32 / ppp;
-        let win_x = (mon_x + (mon_w - win_w) * 0.5).round();
-        let win_y = (mon_y + top_offset).round();
-
-        let new_rect = (win_x, win_y, win_w, win_h);
-        if self.last_window_rect != Some(new_rect) {
+        let phys_w = (win_w * ppp).round() as i32;
+        let phys_h = (win_h * ppp).round() as i32;
+        let phys_x = self.monitor.x + (self.monitor.width - phys_w) / 2;
+        let phys_y = self.monitor.y + (top_offset * ppp).round() as i32;
+        let new_rect = (phys_x as f32, phys_y as f32, win_w, win_h, ppp);
+        let resized = self.last_window_rect != Some(new_rect);
+        if resized {
             self.last_window_rect = Some(new_rect);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if resized {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(win_w, win_h)));
             #[cfg(not(target_os = "linux"))]
-            {
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(win_x, win_y)));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(
+                phys_x as f32 / ppp, phys_y as f32 / ppp,
+            )));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let drifted = audit_position
+                && platform::windows::get_window_client_origin(WINDOW_TITLE)
+                    .is_some_and(|(x, y)| (phys_x - x).abs() > 2 || (phys_y - y).abs() > 2);
+            if resized || drifted {
+                platform::set_window_bounds_atomic(
+                    WINDOW_TITLE, phys_x, phys_y, phys_w as u32, phys_h as u32,
+                );
             }
         }
-        // Self-healing dead-center alignment: even if the WM drops a ConfigureWindow during a
-        // rapid expand/collapse/toast resize, we verify the ACTUAL OS window position every 180ms
-        // and immediately re-center if drifted by >2px!
+        // Keep X11 window-manager repositioning in physical coordinates too.
         #[cfg(target_os = "linux")]
         {
             let actual_w = ctx.screen_rect().width().max(1.0);
             let actual_phys_w = (actual_w * ppp).round() as i32;
             let centered_x = self.monitor.x + (self.monitor.width - actual_phys_w) / 2;
-            let phys_y = (win_y * ppp).round() as i32;
             if (actual_w - win_w).abs() < 2.0 && self.startup_frames >= 2 {
                 let target_changed = self.last_linux_pos != Some((centered_x, phys_y));
                 let periodic_audit =
@@ -644,22 +644,6 @@ impl eframe::App for SkarApp {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            if self.startup_frames >= 2
-                && now.duration_since(self.last_center_check_at) >= Duration::from_millis(200)
-            {
-                self.last_center_check_at = now;
-                if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
-                    if (outer.min.x - win_x).abs() > 2.5 || (outer.min.y - win_y).abs() > 2.5 {
-                        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(
-                            win_x, win_y,
-                        )));
-                    }
-                }
-            }
-        }
-
         if let Some((theme, shp, fs_overlay)) = configure_args {
             #[cfg(not(target_os = "linux"))]
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if fs_overlay {
@@ -719,81 +703,59 @@ impl eframe::App for SkarApp {
                     );
                     self.last_shell_rect = Some(shell_rect);
 
-                    // Real-time 1:1 UV Liquid Glass: captures the FULL max-expanded desktop region
-                    // once (refreshed every ~1.2s when stationary or when frost/opacity changes),
-                    // and the GPU slices the exact 1:1 screen-aligned sub-UV for `shell_rect`!
-                    // ZERO stretching/shrinking during open/close animations & 10x lower CPU!
-                    let mut glass_uv_arg: Option<(&egui::TextureHandle, Rect)> = None;
-                    if st.config.theme == ThemeKind::LiquidGlass {
-                        while let Ok((cx, cy, cw, ch, gw, gh, grgba)) = self.glass_res_rx.try_recv()
-                        {
-                            let ci = ColorImage::from_rgba_unmultiplied(
-                                [gw as usize, gh as usize],
-                                &grgba,
-                            );
-                            if let Some(tex) = &mut self.glass_backdrop_tex {
-                                tex.set(ci, TextureOptions::LINEAR);
-                            } else {
-                                self.glass_backdrop_tex = Some(ctx.load_texture(
-                                    "liquid-glass-backdrop",
-                                    ci,
-                                    TextureOptions::LINEAR,
-                                ));
-                            }
-                            self.glass_backdrop_rect = Some((cx, cy, cw, ch));
-                        }
-
-                        // Fixed max-expanded capture box centered at top of monitor
-                        let cap_w = ((expanded_w + ear_pad * 2.0) * ppp).round().max(64.0) as u32;
-                        let cap_h = ((max_expanded_h + 8.0) * ppp).round().max(48.0) as u32;
-                        let cap_x = (self.monitor.x + (self.monitor.width - cap_w as i32) / 2).max(0);
-                        let cap_y = ((win_y + top_inset) * ppp).round().max(0.0) as i32;
-                        let params = (st.config.glass_frost_pct, st.config.glass_opacity_pct);
-                        let params_changed = (params.0 - self.glass_backdrop_params.0).abs() >= 1.0
-                            || (params.1 - self.glass_backdrop_params.1).abs() >= 1.0;
-                        let morphing = self.spring_pos > 0.01 && self.spring_pos < 0.99;
-                        let elapsed = now.duration_since(self.glass_backdrop_at);
-                        if self.glass_backdrop_tex.is_none()
-                            || (params_changed && elapsed >= Duration::from_millis(80))
-                            || (!morphing && elapsed >= Duration::from_millis(1200))
-                        {
-                            self.glass_backdrop_at = now;
-                            self.glass_backdrop_params = params;
-                            let _ = self.glass_req_tx.try_send(GlassJob {
-                                cap_x,
-                                cap_y,
-                                cap_w,
-                                cap_h,
-                                frost_pct: params.0,
-                                opacity_pct: params.1,
-                            });
-                        }
-
-                        if let (Some(tex), Some((bx, by, bw, bh))) =
-                            (&self.glass_backdrop_tex, self.glass_backdrop_rect)
-                        {
-                            let phys_w = (cur_w * ppp).max(1.0);
-                            let phys_h = (cur_h * ppp).max(1.0);
-                            let phys_x = self.monitor.x as f32
-                                + (self.monitor.width as f32 - phys_w) * 0.5;
-                            let phys_y = (win_y + top_inset) * ppp;
-                            let bw_f = (bw as f32).max(1.0);
-                            let bh_f = (bh as f32).max(1.0);
-                            let u0 = ((phys_x - bx as f32) / bw_f).clamp(0.0, 1.0);
-                            let v0 = ((phys_y - by as f32) / bh_f).clamp(0.0, 1.0);
-                            let u1 = ((phys_x + phys_w - bx as f32) / bw_f).clamp(0.0, 1.0);
-                            let v1 = ((phys_y + phys_h - by as f32) / bh_f).clamp(0.0, 1.0);
-                            glass_uv_arg = Some((
-                                tex,
-                                Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
-                            ));
-                        }
-                    } else if self.glass_backdrop_tex.is_some() || self.glass_backdrop_rect.is_some()
+                    #[cfg(target_os = "windows")]
                     {
-                        self.glass_backdrop_tex = None;
-                        self.glass_backdrop_rect = None;
-                        while self.glass_res_rx.try_recv().is_ok() {}
+                        // Keep the clip around the painted shell throughout the spring.
+                        // Clearing it on hover exposes the whole canvas before the next render.
+                        let bounds = shell_rect.expand2(Vec2::new(ear_pad + 2.0, 16.0));
+                        let clip = [
+                            (bounds.min.x * ppp).floor().max(0.0) as i32,
+                            (bounds.min.y * ppp).floor().max(0.0) as i32,
+                            (bounds.max.x * ppp).ceil().min(phys_w as f32) as i32,
+                            (bounds.max.y * ppp).ceil().min(phys_h as f32) as i32,
+                        ];
+                        if Some(clip) != self.last_window_clip
+                            && platform::windows::set_window_clip(WINDOW_TITLE, clip)
+                        {
+                            self.last_window_clip = Some(clip);
+                        }
                     }
+
+                    let glass_uv = if st.config.theme == ThemeKind::LiquidGlass {
+                        // Keep the capture stationary through the HUD morph and
+                        // sample it in the same physical coordinates as the window.
+                        let region = backdrop::CaptureRegion::around_hud(
+                            self.monitor,
+                            phys_y,
+                            ((expanded_w + ear_pad * 2.0 + 12.0) * ppp).ceil() as u32,
+                            ((max_expanded_h + 8.0) * ppp).ceil() as u32,
+                            (18.0 * ppp).ceil() as i32,
+                        );
+                        let viewport_width = (avail.width() * ppp).round() as i32;
+                        let expected_origin = (
+                            self.monitor.x + (self.monitor.width - viewport_width) / 2,
+                            phys_y,
+                        );
+                        #[cfg(target_os = "windows")]
+                        let origin = platform::windows::get_window_client_origin(WINDOW_TITLE)
+                            .unwrap_or(expected_origin);
+                        #[cfg(not(target_os = "windows"))]
+                        let origin = expected_origin;
+                        let origin = Pos2::new(origin.0 as f32, origin.1 as f32);
+                        let shell_pixels = Rect::from_min_max(
+                            origin + shell_rect.min.to_vec2() * ppp,
+                            origin + shell_rect.max.to_vec2() * ppp,
+                        );
+                        let style = (st.config.glass_frost_pct, st.config.glass_opacity_pct);
+                        region.and_then(|region| {
+                            self.glass_backdrop.sample(
+                                ctx, region, shell_pixels, style, self.expanded, now,
+                            )
+                        })
+                    } else {
+                        self.glass_backdrop.clear();
+                        None
+                    };
 
                     pal.paint_shell(
                         ui.painter(),
@@ -802,7 +764,7 @@ impl eframe::App for SkarApp {
                         st.config.theme,
                         eased,
                         album_blur_tex.as_ref().map(|t| (t, blur_strength)),
-                        glass_uv_arg,
+                        glass_uv,
                     );
 
                     // Overlapping cross-fade (0.0..0.38 compact, 0.22..1.0 expanded -> ZERO blank frame!)
@@ -847,13 +809,28 @@ impl eframe::App for SkarApp {
 
                     // Floating status pill cleanly overlaid inside bottom of shell (never leaks!)
                     if eased > 0.85 {
-                        if let Some((msg, _)) = &st.status_message {
+                        if let Some((msg, created_at)) = &st.status_message {
+                            let age = created_at.elapsed().as_secs_f32();
+                            let (opacity, lift) = if st.config.reduce_motion {
+                                (1.0, 0.0)
+                            } else {
+                                let enter = (age / 0.16).clamp(0.0, 1.0);
+                                let exit = ((4.0 - age) / 0.3).clamp(0.0, 1.0);
+                                if enter < 1.0 || exit < 1.0 {
+                                    ctx.request_repaint();
+                                } else {
+                                    ctx.request_repaint_after(Duration::from_secs_f32((3.7 - age).max(0.0)));
+                                }
+                                let fade = enter.min(exit);
+                                let hidden = (1.0 - fade).powi(3);
+                                (1.0 - hidden, 4.0 * hidden)
+                            };
                             let short: String = msg.chars().take(36).collect();
                             let font = egui::FontId::proportional(10.0);
                             let galley = ui.painter().layout_no_wrap(short.clone(), font.clone(), pal.text_primary);
                             let pill_size = galley.size() + Vec2::new(16.0, 6.0);
                             let pill_rect = Rect::from_center_size(
-                                Pos2::new(shell_rect.center().x, shell_rect.max.y - 16.0),
+                                Pos2::new(shell_rect.center().x, shell_rect.max.y - 16.0 + lift),
                                 pill_size,
                             );
                             let pill_bg = if pal.is_light {
@@ -864,14 +841,14 @@ impl eframe::App for SkarApp {
                             ui.painter().rect_filled(
                                 pill_rect,
                                 egui::CornerRadius::same(9),
-                                pill_bg,
+                                pill_bg.gamma_multiply(opacity),
                             );
                             ui.painter().text(
                                 pill_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 short,
                                 font,
-                                pal.accent,
+                                pal.accent.gamma_multiply(opacity),
                             );
                         }
                     }
@@ -911,12 +888,12 @@ impl SkarApp {
         };
 
         // Top Icon-Only Segmented Bar (hide tab switcher icons when only 1 tab is enabled!)
-        let show_tab_icons = st.config.enabled_tabs.enabled_count() > 1;
-        let tab_spacing = if st.config.enabled_tabs.enabled_count() >= 9 {
-            2.0
-        } else {
-            3.0
-        };
+        let tab_count = st.config.enabled_tabs.enabled_count();
+        let show_tab_icons = tab_count > 1;
+        let tab_spacing = 1.0;
+        let tab_width = ((ui.available_width() - 150.0) / (tab_count + 1) as f32
+            - tab_spacing)
+            .clamp(21.0, 26.0);
         let agent_attention = st
             .agents
             .iter()
@@ -927,6 +904,7 @@ impl SkarApp {
             .iter()
             .filter(|a| a.status == crate::services::agents::AgentStatus::Running)
             .count();
+        let mut confirm = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tab_spacing;
             if show_tab_icons {
@@ -934,12 +912,12 @@ impl SkarApp {
                     (HudTab::Media, icons::Icon::Music),
                     (HudTab::Shelf, icons::Icon::Folder),
                     (HudTab::Clipboard, icons::Icon::Clipboard),
-                    (HudTab::Perf, icons::Icon::Activity),
-                    (HudTab::Focus, icons::Icon::Timer),
+                    (HudTab::Widgets, icons::Icon::Dashboard),
                     (HudTab::Launcher, icons::Icon::Grid),
                     (HudTab::Downloads, icons::Icon::Download),
-                    (HudTab::Agents, icons::Icon::Bot),
+                    (HudTab::Agents, icons::Icon::Terminal),
                     (HudTab::Notifications, icons::Icon::Bell),
+                    (HudTab::IdentifySong, icons::Icon::AudioWaveform),
                 ] {
                     if !st.config.enabled_tabs.is_enabled(tab) {
                         continue;
@@ -956,9 +934,29 @@ impl SkarApp {
                         }
                         _ => 0,
                     };
-                    if widgets::icon_tab(ui, icon, active, badge, tab.label(), pal).clicked() {
+                    if widgets::icon_tab(ui, icon, active, badge, tab.label(), pal, tab_width)
+                        .clicked() && !active
+                    {
                         self.active_tab = tab;
+                        confirm = true;
                     }
+                }
+            }
+
+            if widgets::icon_tab(
+                ui,
+                icons::Icon::ScanSearch,
+                false,
+                0,
+                "Search screen",
+                pal,
+                tab_width,
+            )
+            .clicked()
+            {
+                match self.search_screen.start(ui.ctx()) {
+                    Ok(()) => confirm = true,
+                    Err(error) => st.set_status(error),
                 }
             }
 
@@ -977,6 +975,7 @@ impl SkarApp {
                     st.config.pin_open = false;
                     self.expanded = false;
                     self.collapse_wait_pointer_leave = true;
+                    confirm = true;
                 }
 
                 let set_bg = if self.settings_win.open {
@@ -1004,6 +1003,7 @@ impl SkarApp {
                 .clicked()
                 {
                     self.settings_win.open = !self.settings_win.open;
+                    confirm = true;
                 }
 
                 let pin_bg = if st.config.pin_open {
@@ -1032,6 +1032,7 @@ impl SkarApp {
                 {
                     st.config.pin_open = !st.config.pin_open;
                     st.config.save();
+                    confirm = true;
                 }
 
                 let (mic_icon, mic_col) = if st.mic_call.mic_muted {
@@ -1051,6 +1052,7 @@ impl SkarApp {
                 {
                     let res = platform::toggle_mic_mute();
                     st.mic_call.mic_muted = res.unwrap_or(!st.mic_call.mic_muted);
+                    confirm = res.is_some();
                 }
 
                 if let Some(t_c) = st.weather.temp_c {
@@ -1079,6 +1081,10 @@ impl SkarApp {
                 }
             });
         });
+        if confirm && !self.identify_ui.is_listening() {
+            #[cfg(target_os = "windows")]
+            platform::feedback::play(st.config.interface_sounds, st.config.controller_haptics);
+        }
 
         ui.add_space(6.0);
 
@@ -1107,6 +1113,16 @@ impl SkarApp {
             });
             return;
         }
+        if self.body_tab != self.active_tab {
+            self.body_tab = self.active_tab;
+            self.tab_changed_at = Instant::now();
+            ui.ctx().request_repaint();
+        }
+        let progress = (self.tab_changed_at.elapsed().as_secs_f32() / 0.16).min(1.0);
+        if !st.config.reduce_motion && progress < 1.0 {
+            ui.multiply_opacity(1.0 - 0.45 * (1.0 - progress).powi(3));
+            ui.ctx().request_repaint();
+        }
         match self.active_tab {
             HudTab::Media => {
                 media_tab::draw_media_tab(ui, st, &self.state, pal, self.album_tex.as_ref())
@@ -1115,14 +1131,25 @@ impl SkarApp {
             HudTab::Clipboard => {
                 clipboard_tab::draw_clipboard_tab(ui, st, &mut self.clipboard_ui, pal)
             }
-            HudTab::Perf => perf_tab::draw_perf_tab(ui, st, &mut self.perf_ui, pal),
-            HudTab::Focus => focus_tab::draw_focus_tab(ui, st, &self.state, pal),
+            HudTab::Widgets => {
+                if self.dashboard_ui.draw(ui, st, &self.state, pal, self.expanded) {
+                    self.settings_win.open_widgets();
+                }
+            }
             HudTab::Launcher => {
                 launcher_tab::draw_launcher_tab(ui, st, &mut self.launcher_ui, pal)
             }
             HudTab::Downloads => downloads_tab::draw_downloads_tab(ui, st, pal),
             HudTab::Agents => agents_tab::draw_agents_tab(ui, st, pal),
             HudTab::Notifications => notifications_tab::draw_notifications_tab(ui, st, pal),
+            HudTab::IdentifySong => identify_tab::draw_identify_tab(
+                ui,
+                &mut self.identify_ui,
+                pal,
+                st.config.reduce_motion,
+                &st.media,
+                self.album_tex.as_ref(),
+            ),
             HudTab::Settings => settings_tab::draw_settings_tab(ui, st, pal),
         }
     }

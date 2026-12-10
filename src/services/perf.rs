@@ -1,9 +1,10 @@
 use crate::platform;
+use crate::config::WidgetKind;
 use crate::state::AppStateHandle;
 use std::collections::HashMap;
 use std::thread;
 use std::time::{Duration, Instant};
-use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
 
 fn shorten_cpu_brand(raw: &str) -> String {
     let cleaned = raw
@@ -87,6 +88,8 @@ pub fn spawn_perf_service(state: AppStateHandle) {
                     .with_memory(MemoryRefreshKind::everything()),
             );
             let mut components = Components::new_with_refreshed_list();
+            let mut networks = Networks::new_with_refreshed_list();
+            let mut last_network_sample = Instant::now();
             let cpu_name = sys
                 .cpus()
                 .first()
@@ -119,11 +122,22 @@ pub fn spawn_perf_service(state: AppStateHandle) {
                 tick = tick.wrapping_add(1);
 
                 let now = Instant::now();
+                networks.refresh(true);
+                let elapsed = now.duration_since(last_network_sample).as_secs_f64().max(0.001);
+                last_network_sample = now;
+                let (rx_bps, tx_bps) = networks
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != "lo")
+                    .fold((0.0, 0.0), |(rx, tx), (_, data)| {
+                        (rx + data.received() as f64, tx + data.transmitted() as f64)
+                    });
 
                 if let Ok(mut st) = state.lock() {
                     st.perf.cpu_pct = cpu_pct;
                     st.perf.ram_used_gb = ram_used_gb;
                     st.perf.ram_total_gb = ram_total_gb;
+                    st.perf.network_rx_bps = rx_bps * 8.0 / elapsed;
+                    st.perf.network_tx_bps = tx_bps * 8.0 / elapsed;
                     if let Some(gpu) = gpu_opt {
                         st.perf.gpu = gpu;
                     }
@@ -142,11 +156,10 @@ pub fn spawn_perf_service(state: AppStateHandle) {
                     let gpu_u = st.perf.gpu.usage_pct.unwrap_or(0.0);
                     st.perf.gpu_history.push_back(gpu_u);
 
-                    if st.perf.fps_history.len() >= 48 {
-                        st.perf.fps_history.pop_front();
+                    if st.perf.ram_history.len() >= 48 {
+                        st.perf.ram_history.pop_front();
                     }
-                    let fps = st.perf.fps;
-                    st.perf.fps_history.push_back(fps);
+                    st.perf.ram_history.push_back(ram_used_gb / ram_total_gb * 100.0);
 
                     // Fire any due snoozed reminders
                     let mut due_snoozed = Vec::new();
@@ -193,7 +206,11 @@ pub fn spawn_perf_service(state: AppStateHandle) {
 
                 let perf_visible = state
                     .lock()
-                    .map(|s| s.config.enabled_tabs.perf || s.config.show_perf_strip_in_compact)
+                    .map(|s| {
+                        s.config.show_perf_strip_in_compact
+                            || (s.config.enabled_tabs.widgets
+                                && s.config.widgets.layout.contains(&WidgetKind::Performance))
+                    })
                     .unwrap_or(false);
                 thread::sleep(if perf_visible {
                     Duration::from_secs(2)

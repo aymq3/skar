@@ -232,9 +232,13 @@ pub fn icon_tab(
     badge: usize,
     tooltip: &str,
     pal: &ThemePalette,
+    width: f32,
 ) -> Response {
-    let size = Vec2::new(26.0, 24.0);
+    let size = Vec2::new(width, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), active, tooltip)
+    });
     let p = ui.painter();
 
     let hov_t = ui
@@ -296,6 +300,9 @@ pub fn icon_btn(
     tooltip: &str,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    if !tooltip.is_empty() {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip));
+    }
     let p = ui.painter();
     let hov_t = ui
         .ctx()

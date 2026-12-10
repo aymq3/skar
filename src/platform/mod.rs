@@ -8,6 +8,8 @@ use std::sync::mpsc::Sender;
 pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "windows")]
+pub mod feedback;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackStatus {
@@ -15,6 +17,13 @@ pub enum PlaybackStatus {
     Paused,
     #[default]
     Stopped,
+}
+
+/// A player's timeline update before Skar projects it forward to the current time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimelineAnchor {
+    pub position_secs: f64,
+    pub updated_ticks: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -26,6 +35,8 @@ pub struct MediaInfo {
     pub player_name: String,
     pub status: PlaybackStatus,
     pub position_secs: f64,
+    pub timeline_missing: bool,
+    pub timeline_anchor: Option<TimelineAnchor>,
     pub duration_secs: f64,
     #[allow(dead_code)]
     pub art_url: Option<String>,

@@ -1,4 +1,7 @@
-use crate::config::{EnabledTabs, HudShape, MediaRightSlot, NotchSlot, PastelPalette, ThemeKind};
+use crate::config::{
+    EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette, ThemeKind,
+    WidgetKind,
+};
 use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::widgets;
 use crate::platform;
@@ -9,6 +12,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Id, LayerId, Layout, Order, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
+use std::net::IpAddr;
 use std::time::Instant;
 
 const SIDEBAR_WIDTH: f32 = 216.0;
@@ -46,7 +50,7 @@ impl SettingsSection {
             Self::Behavior => "Behavior",
             Self::Tabs => "Tabs",
             Self::MediaWeather => "Media & Weather",
-            Self::PerfFocus => "Perf & Focus",
+            Self::PerfFocus => "Widgets & Reminders",
             Self::NotificationsShortcuts => "Notifications & Shortcuts",
         }
     }
@@ -57,7 +61,7 @@ impl SettingsSection {
             Self::Behavior => Icon::Sliders,
             Self::Tabs => Icon::Grid,
             Self::MediaWeather => Icon::Music,
-            Self::PerfFocus => Icon::Activity,
+            Self::PerfFocus => Icon::Dashboard,
             Self::NotificationsShortcuts => Icon::Bell,
         }
     }
@@ -146,6 +150,26 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "pin expanded keep open",
     },
     SettingMeta {
+        id: "reduce_motion",
+        title: "Reduce motion",
+        section: SettingsSection::Behavior,
+        keywords: "motion animation transition fade accessibility",
+    },
+    #[cfg(target_os = "windows")]
+    SettingMeta {
+        id: "interface_sounds",
+        title: "Interface sounds",
+        section: SettingsSection::Behavior,
+        keywords: "audio sound feedback click chime",
+    },
+    #[cfg(target_os = "windows")]
+    SettingMeta {
+        id: "controller_haptics",
+        title: "Controller vibration",
+        section: SettingsSection::Behavior,
+        keywords: "haptics controller gamepad vibration xinput feedback",
+    },
+    SettingMeta {
         id: "fullscreen_overlay",
         title: "Always on top",
         section: SettingsSection::Behavior,
@@ -182,16 +206,10 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "clipboard history pinning tab module",
     },
     SettingMeta {
-        id: "tab_perf",
-        title: "Performance",
+        id: "tab_widgets",
+        title: "Widgets",
         section: SettingsSection::Tabs,
-        keywords: "performance perf cpu gpu ram telemetry tab module",
-    },
-    SettingMeta {
-        id: "tab_focus",
-        title: "Focus & Weather",
-        section: SettingsSection::Tabs,
-        keywords: "focus weather pomodoro timer mic call tab module",
+        keywords: "widgets performance perf telemetry focus weather timer clock calculator ping tab module",
     },
     SettingMeta {
         id: "tab_launcher",
@@ -216,6 +234,13 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Notifications",
         section: SettingsSection::Tabs,
         keywords: "notifications alerts os feed tab module",
+    },
+    #[cfg(target_os = "windows")]
+    SettingMeta {
+        id: "tab_identify_song",
+        title: "Identify song",
+        section: SettingsSection::Tabs,
+        keywords: "identify song recognize music audd playback fingerprint tab module",
     },
     SettingMeta {
         id: "weather_city",
@@ -254,6 +279,18 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "playing right slot eq time date temp battery off visualizer",
     },
     SettingMeta {
+        id: "widget_layout",
+        title: "Dashboard widgets",
+        section: SettingsSection::PerfFocus,
+        keywords: "customize add remove reorder arrange widget cards dashboard clock calculator",
+    },
+    SettingMeta {
+        id: "ping_target",
+        title: "Ping target",
+        section: SettingsSection::PerfFocus,
+        keywords: "ping ip address ipv4 ipv6 latency jitter packet loss",
+    },
+    SettingMeta {
         id: "show_perf_strip",
         title: "Show telemetry strip in collapsed bar",
         section: SettingsSection::PerfFocus,
@@ -276,6 +313,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Focus timer presets",
         section: SettingsSection::PerfFocus,
         keywords: "focus timer presets pomodoro classic deep sprint",
+    },
+    SettingMeta {
+        id: "in_game_reminders",
+        title: "In-game reminders",
+        section: SettingsSection::PerfFocus,
+        keywords: "reminders recurring repeating hydrate posture gaming intervals",
     },
     SettingMeta {
         id: "dnd",
@@ -306,9 +349,19 @@ pub struct SettingsWindowState {
     city_initialized: bool,
     slider_dirty: bool,
     highlight_key: Option<(&'static str, Instant)>,
+    reminder_title: String,
+    reminder_interval: String,
+    ping_draft: Option<String>,
 }
 
 impl SettingsWindowState {
+    pub fn open_widgets(&mut self) {
+        self.open = true;
+        self.section = SettingsSection::PerfFocus;
+        self.search_query.clear();
+        self.highlight_key = Some(("widget_layout", Instant::now()));
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -439,7 +492,21 @@ impl SettingsWindowState {
                                             highlight,
                                         ),
                                         SettingsSection::PerfFocus => {
-                                            draw_perf_focus(ui, &mut st, &pal, highlight);
+                                            draw_widget_settings(
+                                                ui,
+                                                &mut st,
+                                                &pal,
+                                                highlight,
+                                                &mut self.ping_draft,
+                                            );
+                                            draw_reminders(
+                                                ui,
+                                                &mut st,
+                                                &pal,
+                                                highlight,
+                                                &mut self.reminder_title,
+                                                &mut self.reminder_interval,
+                                            );
                                         }
                                         SettingsSection::NotificationsShortcuts => {
                                             draw_notifications(ui, &mut st, &pal, highlight);
@@ -1644,6 +1711,44 @@ fn draw_behavior(
         st.style_dirty = true;
         st.config.save();
     }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "reduce_motion",
+        &mut st.config.reduce_motion,
+        "Reduce motion",
+        Some("Skip HUD expand, tab, and status transitions"),
+    ) {
+        st.config.save();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        ui.add_space(6.0);
+        subsection_header(ui, pal, "Feedback");
+        let sound_changed = toggle_row(
+            ui,
+            pal,
+            highlight,
+            "interface_sounds",
+            &mut st.config.interface_sounds,
+            "Interface sounds",
+            Some("Play a short sound for toolbar actions"),
+        );
+        let haptics_changed = toggle_row(
+            ui,
+            pal,
+            highlight,
+            "controller_haptics",
+            &mut st.config.controller_haptics,
+            "Controller vibration",
+            Some("Pulse the first connected XInput controller on toolbar actions"),
+        );
+        if sound_changed || haptics_changed {
+            st.config.save();
+        }
+    }
 
     ui.add_space(6.0);
     subsection_header(ui, pal, "System Integration");
@@ -1724,8 +1829,9 @@ fn draw_tabs(
             }
             ui.label(
                 RichText::new(format!(
-                    "{}/9 active",
-                    st.config.enabled_tabs.enabled_count()
+                    "{}/{} active",
+                    st.config.enabled_tabs.enabled_count(),
+                    EnabledTabs::COUNT
                 ))
                 .size(11.5)
                 .color(pal.text_muted),
@@ -1778,22 +1884,11 @@ fn draw_tabs(
         ui,
         pal,
         highlight,
-        "tab_perf",
-        Icon::Activity,
-        "Performance",
-        "Live CPU, GPU, RAM telemetry & in-game reminders",
-        &mut st.config.enabled_tabs.perf,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_focus",
-        Icon::Timer,
-        "Focus & Weather",
-        "Pomodoro timer, mic/call timer & live weather",
-        &mut st.config.enabled_tabs.focus,
+        "tab_widgets",
+        Icon::Dashboard,
+        "Widgets",
+        "Customizable dashboard for clocks, timers, system stats and more",
+        &mut st.config.enabled_tabs.widgets,
     );
     hairline(ui, pal);
     changed |= tab_row(
@@ -1823,7 +1918,7 @@ fn draw_tabs(
         pal,
         highlight,
         "tab_agents",
-        Icon::Bot,
+        Icon::Terminal,
         "AI Agents",
         "Live status for Claude Code, Codex, Gemini, Antigravity, T3 Code & more",
         &mut st.config.enabled_tabs.agents,
@@ -1839,6 +1934,20 @@ fn draw_tabs(
         "OS notification feed & reminder alerts",
         &mut st.config.enabled_tabs.notifications,
     );
+    #[cfg(target_os = "windows")]
+    {
+        hairline(ui, pal);
+        changed |= tab_row(
+            ui,
+            pal,
+            highlight,
+            "tab_identify_song",
+            Icon::AudioWaveform,
+            "Identify song",
+            "Recognize songs playing on this PC and view recent matches",
+            &mut st.config.enabled_tabs.identify_song,
+        );
+    }
 
     if changed {
         st.config.save();
@@ -2080,18 +2189,31 @@ fn draw_media_weather(
     }
 }
 
-fn draw_perf_focus(
+fn draw_widget_settings(
     ui: &mut Ui,
     st: &mut SharedState,
     pal: &SettingsPalette,
     highlight: Option<(&'static str, Instant)>,
+    ping_draft: &mut Option<String>,
 ) {
     page_header(
         ui,
         pal,
-        "Performance & Focus",
-        "Telemetry and Pomodoro presets.",
+        "Widgets & Reminders",
+        "Customize the dashboard and configure its widgets.",
     );
+
+    let heading = ui.label(rich_semibold("Dashboard widgets", 12.5, pal.text_primary));
+    if is_highlighted(highlight, "widget_layout") {
+        heading.scroll_to_me(Some(Align::Min));
+    }
+    ui.add_space(6.0);
+    if draw_widget_layout(ui, pal, &mut st.config.widgets.layout) {
+        st.config.save();
+    }
+    ui.add_space(12.0);
+    draw_ping_target(ui, st, pal, highlight, ping_draft);
+    ui.add_space(18.0);
     subsection_header(ui, pal, "Telemetry & Hardware");
 
     if toggle_row(
@@ -2158,6 +2280,215 @@ fn draw_perf_focus(
             }
         },
     );
+}
+
+enum WidgetLayoutChange {
+    Add(WidgetKind),
+    Remove(usize),
+    Move(usize, usize),
+}
+
+fn draw_widget_layout(ui: &mut Ui, pal: &SettingsPalette, layout: &mut Vec<WidgetKind>) -> bool {
+    let mut change = None;
+    ui.columns(2, |cols| {
+        widget_column(&mut cols[0], pal, "On dashboard", |ui| {
+            if layout.is_empty() {
+                ui.label(rich_medium("Choose a widget to add it", 11.5, pal.text_secondary));
+            }
+            for (index, &kind) in layout.iter().enumerate() {
+                ui.push_id(kind, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut selected = true;
+                        if ui.checkbox(&mut selected, kind.label()).changed() {
+                            change = Some(WidgetLayoutChange::Remove(index));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(index + 1 < layout.len(), egui::Button::new("↓"))
+                                .on_hover_text("Move later")
+                                .clicked()
+                            {
+                                change = Some(WidgetLayoutChange::Move(index, index + 1));
+                            }
+                            if ui
+                                .add_enabled(index > 0, egui::Button::new("↑"))
+                                .on_hover_text("Move earlier")
+                                .clicked()
+                            {
+                                change = Some(WidgetLayoutChange::Move(index, index.saturating_sub(1)));
+                            }
+                        });
+                    });
+                });
+            }
+        });
+        widget_column(&mut cols[1], pal, "Available", |ui| {
+            if layout.len() == WidgetKind::ALL.len() {
+                ui.label(rich_medium("All widgets added", 11.5, pal.text_secondary));
+            }
+            for kind in WidgetKind::ALL.into_iter().filter(|kind| !layout.contains(kind)) {
+                let mut selected = false;
+                if ui.checkbox(&mut selected, kind.label()).changed() {
+                    change = Some(WidgetLayoutChange::Add(kind));
+                }
+            }
+        });
+    });
+
+    match change {
+        Some(WidgetLayoutChange::Add(kind)) => layout.push(kind),
+        Some(WidgetLayoutChange::Remove(index)) => {
+            layout.remove(index);
+        }
+        Some(WidgetLayoutChange::Move(from, to)) => layout.swap(from, to),
+        None => return false,
+    }
+    true
+}
+
+fn widget_column(
+    ui: &mut Ui,
+    pal: &SettingsPalette,
+    title: &str,
+    contents: impl FnOnce(&mut Ui),
+) {
+    Frame::new()
+        .fill(pal.sidebar_bg)
+        .corner_radius(10)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(176.0);
+            ui.label(rich_semibold(title, 11.5, pal.text_secondary));
+            ui.add_space(6.0);
+            contents(ui);
+        });
+}
+
+fn draw_ping_target(
+    ui: &mut Ui,
+    st: &mut SharedState,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+    draft: &mut Option<String>,
+) {
+    let current = st.config.widgets.ping_target;
+    let draft = draft.get_or_insert_with(|| current.to_string());
+    let mut apply = None;
+    setting_row(ui, pal, highlight, "ping_target", "Ping target", None, |ui| {
+        ui.allocate_ui_with_layout(Vec2::new(218.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+            let input = widgets::sleek_input(ui, draft, "IPv4 or IPv6", 157.0, &pal.theme_palette());
+            let parsed = draft.trim().parse::<IpAddr>().ok();
+            let submit = ui
+                .add_enabled(parsed.is_some_and(|ip| ip != current), egui::Button::new("Save"))
+                .clicked()
+                || (input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+            if submit {
+                apply = parsed;
+            }
+        });
+    });
+    if let Some(ip) = apply {
+        *draft = ip.to_string();
+        if ip != current {
+            st.config.widgets.ping_target = ip;
+            st.config.save();
+        }
+    }
+    if draft.trim().parse::<IpAddr>().is_err() {
+        ui.label(rich_medium("Enter a valid IPv4 or IPv6 address.", 11.5, pal.danger));
+    } else {
+        ui.label(rich_medium(
+            "One probe about every 2 seconds while the Ping card is visible.",
+            11.5,
+            pal.text_secondary,
+        ));
+    }
+}
+
+fn draw_reminders(
+    ui: &mut Ui,
+    st: &mut SharedState,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+    title: &mut String,
+    interval: &mut String,
+) {
+    ui.add_space(6.0);
+    subsection_header(ui, pal, "In-Game Reminders");
+    let theme = pal.theme_palette();
+    let mut add = false;
+    setting_row(
+        ui,
+        pal,
+        highlight,
+        "in_game_reminders",
+        "Add reminder",
+        Some("Repeat at a set interval"),
+        |ui| {
+            add = widgets::pill_button(ui, "Add", pal.active_nav, pal.text_primary, &theme).clicked();
+            let minutes = widgets::sleek_input(ui, interval, "30m", 48.0, &theme);
+            let name = widgets::sleek_input(ui, title, "Reminder title", 144.0, &theme);
+            add |= (minutes.lost_focus() || name.lost_focus())
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        },
+    );
+
+    let mut changed = false;
+    if add {
+        if title.trim().is_empty() {
+            st.set_status("Enter a reminder title first");
+        } else {
+            st.config.reminders.push(InGameReminder {
+                id: format!("rem-{}", chrono::Local::now().timestamp_millis()),
+                title: title.trim().to_owned(),
+                interval_minutes: interval.trim().trim_end_matches('m').parse::<u32>().unwrap_or(30).max(1),
+                enabled: true,
+            });
+            title.clear();
+            interval.clear();
+            changed = true;
+        }
+    }
+
+    let mut remove = None;
+    for (index, reminder) in st.config.reminders.iter_mut().enumerate() {
+        ui.push_id(&reminder.id, |ui| {
+            ui.horizontal(|ui| {
+                changed |= widgets::ios_switch(ui, &mut reminder.enabled, &theme).changed();
+                ui.add(
+                    egui::Label::new(rich_medium(&reminder.title, 12.0, pal.text_primary))
+                        .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_btn(
+                        ui,
+                        Icon::Trash,
+                        20.0,
+                        pal.hover,
+                        pal.text_secondary,
+                        "Remove reminder",
+                    )
+                    .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                    ui.label(rich_medium(
+                        format!("{} min", reminder.interval_minutes),
+                        11.0,
+                        pal.text_secondary,
+                    ));
+                });
+            });
+        });
+    }
+    if let Some(index) = remove {
+        st.config.reminders.remove(index);
+        changed = true;
+    }
+    if changed {
+        st.config.save();
+    }
 }
 
 fn value_row(
