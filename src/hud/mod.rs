@@ -587,6 +587,7 @@ impl eframe::App for SkarApp {
 
         let ppp = ctx.pixels_per_point().max(0.5);
         let phys_w = (win_w * ppp).round() as i32;
+        #[cfg(target_os = "windows")]
         let phys_h = (win_h * ppp).round() as i32;
         let phys_x = self.monitor.x + (self.monitor.width - phys_w) / 2;
         let phys_y = self.monitor.y + (top_offset * ppp).round() as i32;
