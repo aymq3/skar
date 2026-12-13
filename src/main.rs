@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod commands;
 mod hud;
 mod platform;
 mod services;
@@ -15,6 +16,9 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result<()> {
     let config = AppConfig::load();
+    if std::env::args().nth(1).as_deref() == Some("dmenu") {
+        return commands::menu::run(config);
+    }
     #[cfg(target_os = "windows")]
     let initial_size = crate::hud::WINDOW_CANVAS_SIZE;
     #[cfg(not(target_os = "windows"))]
@@ -35,6 +39,9 @@ fn main() -> eframe::Result<()> {
     };
 
     let state = Arc::new(Mutex::new(SharedState::new(config)));
+    if std::env::args().nth(1).as_deref() == Some("--commands") {
+        state.lock().unwrap().command_requested = true;
+    }
     services::start_all(state.clone());
 
     let (iw, ih, irgba) = crate::hud::icons::app_icon_rgba();

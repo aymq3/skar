@@ -444,6 +444,11 @@ unsafe extern "system" fn tray_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        crate::commands::desktop::REBIND => crate::commands::desktop::register(hwnd, wparam.0),
+        WM_HOTKEY if wparam.0 == crate::commands::desktop::HOTKEY => {
+            crate::commands::desktop::trigger();
+            LRESULT(0)
+        }
         WM_TRAYICON => {
             let ev = lparam.0 as u32;
             if ev == WM_LBUTTONUP {
@@ -919,7 +924,7 @@ pub fn send_media_command(cmd: MediaCommand) {
     }
 }
 
-fn with_mic_endpoint<F, T>(f: F) -> Option<T>
+fn with_endpoint<F, T>(flow: windows::Win32::Media::Audio::EDataFlow, f: F) -> Option<T>
 where
     F: FnOnce(&IAudioEndpointVolume) -> Option<T>,
 {
@@ -930,8 +935,8 @@ where
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
             let device = enumerator
-                .GetDefaultAudioEndpoint(eCapture, eConsole)
-                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
+                .GetDefaultAudioEndpoint(flow, eConsole)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(flow, eCommunications))
                 .ok()?;
             let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
             f(&vol)
@@ -944,11 +949,24 @@ where
 }
 
 pub fn get_mic_muted() -> Option<bool> {
-    with_mic_endpoint(|vol| unsafe { vol.GetMute().ok().map(|b| b.as_bool()) })
+    with_endpoint(eCapture, |vol| unsafe { vol.GetMute().ok().map(|b| b.as_bool()) })
+}
+
+pub fn speaker_volume(set: Option<u8>, toggle: bool) -> Option<(u8, bool)> {
+    with_endpoint(windows::Win32::Media::Audio::eRender, |vol| unsafe {
+        if let Some(percent) = set {
+            vol.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100., std::ptr::null()).ok()?;
+        }
+        if toggle {
+            let muted = vol.GetMute().ok()?.as_bool();
+            vol.SetMute(!muted, std::ptr::null()).ok()?;
+        }
+        Some(((vol.GetMasterVolumeLevelScalar().ok()? * 100.).round() as u8, vol.GetMute().ok()?.as_bool()))
+    })
 }
 
 pub fn toggle_mic_mute() -> Option<bool> {
-    with_mic_endpoint(|vol| unsafe {
+    with_endpoint(eCapture, |vol| unsafe {
         let current = vol.GetMute().ok()?.as_bool();
         let next = !current;
         vol.SetMute(BOOL::from(next), std::ptr::null()).ok()?;
@@ -1053,7 +1071,7 @@ pub fn open_path_or_url(target: &str) {
     }
 }
 
-fn send_key_chord(keys: &[VIRTUAL_KEY]) {
+pub(crate) fn send_key_chord(keys: &[VIRTUAL_KEY]) {
     let mut inputs: Vec<INPUT> = Vec::with_capacity(keys.len() * 2);
     for &vk in keys {
         inputs.push(INPUT {

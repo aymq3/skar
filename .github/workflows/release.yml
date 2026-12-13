@@ -41,6 +41,7 @@ jobs:
           Copy-Item target/release/skar.exe dist/Skar-Windows-x86_64.exe
           Copy-Item target/release/skar.exe dist/bundle/skar.exe
           Copy-Item README.md dist/bundle/README.md
+          Copy-Item COMMANDS.md dist/bundle/COMMANDS.md
           Copy-Item LICENSE dist/bundle/LICENSE
           Copy-Item scripts/install-windows.ps1 dist/bundle/install-windows.ps1
           Copy-Item scripts/uninstall-windows.ps1 dist/bundle/uninstall-windows.ps1
@@ -96,7 +97,7 @@ jobs:
           mkdir -p dist/skar-linux
           cp target/release/skar dist/skar-linux/skar
           chmod +x dist/skar-linux/skar
-          cp README.md LICENSE dist/skar-linux/
+          cp README.md COMMANDS.md LICENSE dist/skar-linux/
           cp scripts/install-linux.sh dist/skar-linux/
           cp -r assets/browser-extension dist/skar-linux/
           tar -czf dist/Skar-Linux-x86_64.tar.gz -C dist/skar-linux .

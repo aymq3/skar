@@ -27,6 +27,7 @@ const PREFERENCE_SECTIONS: &[SettingsSection] =
     &[SettingsSection::Appearance, SettingsSection::Behavior];
 const MODULE_SECTIONS: &[SettingsSection] = &[
     SettingsSection::Tabs,
+    SettingsSection::Commands,
     SettingsSection::MediaWeather,
     SettingsSection::PerfFocus,
 ];
@@ -38,6 +39,7 @@ enum SettingsSection {
     Appearance,
     Behavior,
     Tabs,
+    Commands,
     MediaWeather,
     PerfFocus,
     NotificationsShortcuts,
@@ -49,6 +51,7 @@ impl SettingsSection {
             Self::Appearance => "Appearance",
             Self::Behavior => "Behavior",
             Self::Tabs => "Tabs",
+            Self::Commands => "Command Palette",
             Self::MediaWeather => "Media & Weather",
             Self::PerfFocus => "Widgets & Reminders",
             Self::NotificationsShortcuts => "Notifications & Shortcuts",
@@ -60,6 +63,7 @@ impl SettingsSection {
             Self::Appearance => Icon::Palette,
             Self::Behavior => Icon::Sliders,
             Self::Tabs => Icon::Grid,
+            Self::Commands => Icon::Search,
             Self::MediaWeather => Icon::Music,
             Self::PerfFocus => Icon::Dashboard,
             Self::NotificationsShortcuts => Icon::Bell,
@@ -69,7 +73,7 @@ impl SettingsSection {
     fn group(self) -> &'static str {
         match self {
             Self::Appearance | Self::Behavior => "Preferences",
-            Self::Tabs | Self::MediaWeather | Self::PerfFocus => "Modules",
+            Self::Tabs | Self::Commands | Self::MediaWeather | Self::PerfFocus => "Modules",
             Self::NotificationsShortcuts => "System",
         }
     }
@@ -83,6 +87,12 @@ struct SettingMeta {
 }
 
 static SEARCH_INDEX: &[SettingMeta] = &[
+    SettingMeta {
+        id: "commands",
+        title: "Command Palette",
+        section: SettingsSection::Commands,
+        keywords: "command palette launcher hotkey search files apps clipboard snippets emoji calculator windows tabs desktops fonts audio volume scripts dictation ai chat ollama quicklinks",
+    },
     SettingMeta {
         id: "theme",
         title: "Theme",
@@ -342,6 +352,7 @@ static SEARCH_INDEX: &[SettingMeta] = &[
 
 #[derive(Default)]
 pub struct SettingsWindowState {
+    commands: command_settings::Editor,
     pub open: bool,
     section: SettingsSection,
     search_query: String,
@@ -354,7 +365,14 @@ pub struct SettingsWindowState {
     ping_draft: Option<String>,
 }
 
+mod command_settings;
+
 impl SettingsWindowState {
+    pub fn open_commands(&mut self) {
+        self.open = true;
+        self.section = SettingsSection::Commands;
+        self.search_query.clear();
+    }
     pub fn open_widgets(&mut self) {
         self.open = true;
         self.section = SettingsSection::PerfFocus;
@@ -479,6 +497,7 @@ impl SettingsWindowState {
                                         SettingsSection::Behavior => {
                                             draw_behavior(ui, &mut st, &pal, highlight);
                                         }
+                                        SettingsSection::Commands => self.commands.draw(ui,&mut st,&pal,highlight),
                                         SettingsSection::Tabs => {
                                             draw_tabs(ui, &mut st, &pal, highlight);
                                         }

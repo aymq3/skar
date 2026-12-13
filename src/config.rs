@@ -389,6 +389,8 @@ pub struct InGameReminder {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub commands: crate::commands::Preferences,
+    pub calculations: Vec<(String,String)>,
     pub theme: ThemeKind,
     pub pastel_palette: PastelPalette,
     #[serde(default)]
@@ -443,6 +445,8 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            commands: Default::default(),
+            calculations: Vec::new(),
             theme: ThemeKind::Black,
             pastel_palette: PastelPalette::Lavender,
             custom_theme: CustomThemeColors::default(),

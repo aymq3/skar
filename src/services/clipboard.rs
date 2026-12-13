@@ -123,6 +123,9 @@ pub fn spawn_clipboard_watcher(state: AppStateHandle) {
 
             loop {
                 thread::sleep(Duration::from_millis(750));
+                if state.lock().is_ok_and(|st|st.config.commands.clipboard_paused) {
+                    continue;
+                }
 
                 #[cfg(target_os = "windows")]
                 if system_excluded_from_history() {
@@ -283,14 +286,14 @@ fn push_clip(state: &AppStateHandle, item: ClipboardItem) {
             st.clipboard.insert(0, item);
         }
 
-        // Keep all pinned items + up to 35 recent unpinned items
+        let limit=st.config.commands.clipboard_limit.clamp(1,200) as usize;
         let mut unpinned_count = 0usize;
         st.clipboard.retain(|c| {
             if c.pinned {
                 true
             } else {
                 unpinned_count += 1;
-                unpinned_count <= 35
+                unpinned_count <= limit
             }
         });
         save_clipboard_history(&st.clipboard);

@@ -7,6 +7,7 @@ pub mod downloads_tab;
 pub mod icons;
 mod identify_tab;
 pub mod launcher_tab;
+mod command_palette;
 pub mod media_tab;
 pub mod notifications_tab;
 #[allow(dead_code)]
@@ -71,6 +72,7 @@ pub struct SkarApp {
     clipboard_ui: clipboard_tab::ClipboardUiState,
     dashboard_ui: dashboard::DashboardUi,
     launcher_ui: launcher_tab::LauncherUiState,
+    commands: command_palette::Palette,
     settings_win: settings_window::SettingsWindowState,
     identify_ui: identify_tab::IdentifyUi,
     search_screen: screen_search::SearchScreen,
@@ -123,6 +125,7 @@ impl SkarApp {
             clipboard_ui: clipboard_tab::ClipboardUiState::default(),
             dashboard_ui: dashboard::DashboardUi::default(),
             launcher_ui: launcher_tab::LauncherUiState::default(),
+            commands: Default::default(),
             settings_win: settings_window::SettingsWindowState::default(),
             identify_ui: identify_tab::IdentifyUi::default(),
             search_screen: screen_search::SearchScreen::default(),
@@ -546,6 +549,10 @@ impl eframe::App for SkarApp {
             return;
         }
 
+        if self.commands.show(ctx, &self.state, self.monitor) {
+            self.settings_win.open_commands();
+            if let Ok(mut st) = self.state.lock() { st.hud_visible = true; }
+        }
         ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
         if !visible {
             ctx.request_repaint_after(Duration::from_millis(300));

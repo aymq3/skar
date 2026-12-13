@@ -23,6 +23,9 @@ pub fn draw_launcher_tab(
     // Compact System / Taskbar / Start Menu actions bar
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
+        if widgets::icon_btn(ui, Icon::Search, 23.0, pal.accent_soft, pal.accent, "Open command palette").clicked() {
+            st.command_requested = true;
+        }
         for (label, action) in [
             ("Start", SystemAction::OpenStartMenu),
             ("Desktop", SystemAction::ShowDesktop),

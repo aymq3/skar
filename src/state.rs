@@ -311,6 +311,9 @@ pub struct SharedState {
     pub hud_visible: bool,
     pub quit_requested: bool,
     pub settings_open_requested: bool,
+    pub command_requested: bool,
+    #[cfg(windows)]
+    pub command_shortcut_busy: bool,
     pub style_dirty: bool,
 }
 
@@ -350,6 +353,9 @@ impl SharedState {
             hud_visible: true,
             quit_requested: false,
             settings_open_requested: false,
+            command_requested: false,
+            #[cfg(windows)]
+            command_shortcut_busy: false,
             style_dirty: false,
         }
     }
