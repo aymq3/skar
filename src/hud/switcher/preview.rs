@@ -1,8 +1,9 @@
-//! Capture only on demand. PrintWindow can block inside another application,
+//! Capture only on demand. PrintWindow (Windows) and GetImage (X11) can block,
 //! so bound both concurrency and queued work, and discard results on dismissal.
 use super::{Session, Window};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use std::sync::mpsc;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::*, Graphics::Gdi::*, Storage::Xps::*, UI::WindowsAndMessaging::*,
 };
@@ -84,6 +85,71 @@ impl Pool {
     }
 }
 
+/// Reads the window's pixels from the X server. Unmapped (minimized) windows fail and
+/// fall back to a title card, as on Windows.
+#[cfg(target_os = "linux")]
+unsafe fn capture(window: &Window) -> Option<ColorImage> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, MapState};
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let win = window.handle;
+    let attrs = conn.get_window_attributes(win).ok()?.reply().ok()?;
+    if attrs.map_state != MapState::VIEWABLE {
+        return None;
+    }
+    let geo = conn.get_geometry(win).ok()?.reply().ok()?;
+    let (w, h) = (geo.width as usize, geo.height as usize);
+    if w == 0 || h == 0 || w * h > 17_000_000 || !matches!(geo.depth, 24 | 32) {
+        return None;
+    }
+    let image = conn
+        .get_image(ImageFormat::Z_PIXMAP, win, 0, 0, geo.width, geo.height, !0)
+        .ok()?
+        .reply()
+        .ok()?;
+    scale_bgrx(&image.data, w, h)
+}
+
+/// Downscales 32-bit BGRX pixels to at most 960x640, or `None` if the image is all black.
+#[cfg(target_os = "linux")]
+fn scale_bgrx(data: &[u8], w: usize, h: usize) -> Option<ColorImage> {
+    if data.len() < w * h * 4 {
+        return None;
+    }
+    let scale = (960. / w as f32).min(640. / h as f32).min(1.);
+    let (tw, th) = (
+        (w as f32 * scale).max(1.) as usize,
+        (h as f32 * scale).max(1.) as usize,
+    );
+    let mut img = ColorImage::new([tw, th], egui::Color32::BLACK);
+    let mut lit = false;
+    for y in 0..th {
+        let row = (y * h / th) * w;
+        for x in 0..tw {
+            let i = (row + x * w / tw) * 4;
+            let (b, g, r) = (data[i], data[i + 1], data[i + 2]);
+            lit |= r | g | b != 0;
+            img.pixels[y * tw + x] = egui::Color32::from_rgb(r, g, b);
+        }
+    }
+    lit.then_some(img)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn scales_x11_pixels() {
+        // 2x1 image: blue then red, in BGRX order.
+        let data = [255, 0, 0, 0, 0, 0, 255, 0];
+        let img = super::scale_bgrx(&data, 2, 1).unwrap();
+        assert_eq!(img.size, [2, 1]);
+        assert_eq!(img.pixels[0], egui::Color32::from_rgb(0, 0, 255));
+        assert_eq!(img.pixels[1], egui::Color32::from_rgb(255, 0, 0));
+        assert!(super::scale_bgrx(&[0; 8], 2, 1).is_none());
+        assert!(super::scale_bgrx(&[0; 4], 2, 1).is_none());
+    }
+}
+
+#[cfg(windows)]
 unsafe fn capture(window: &Window) -> Option<ColorImage> {
     let hwnd = HWND(window.handle as _);
     let mut pid = 0;

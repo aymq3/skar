@@ -29,7 +29,11 @@ fn main() -> eframe::Result<()> {
     let init_position = Pos2::ZERO;
     #[cfg(not(target_os = "windows"))]
     let init_position = {
-        let monitor = platform::get_primary_monitor();
+        let monitor = platform::pick_monitor(
+            &config.display_mode,
+            &platform::list_monitors(),
+            platform::get_cursor_pos(),
+        );
         let x = monitor.x as f32 + (monitor.width as f32 - initial_size.x) * 0.5;
         let y = monitor.y as f32 + match config.shape {
             crate::config::HudShape::Notch => 0.0,

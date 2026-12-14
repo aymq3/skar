@@ -1,7 +1,7 @@
 use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::widgets;
 use crate::platform::PlaybackStatus;
-use crate::state::SharedState;
+use crate::state::{OsdKind, SharedState};
 use crate::theme::{rich_medium, rich_semibold, ThemePalette};
 use chrono::Local;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Ui, Vec2};
@@ -71,6 +71,135 @@ pub fn draw_compact_bar(
             st.active_toast = None;
         }
         return consumed_click;
+    }
+
+    // Transient Volume / Brightness OSD (replaces compact centre content for ~1.5 s)
+    if st.config.osd_enabled {
+        if let Some(osd) = st.controls.osd {
+            let age = osd.started_at.elapsed().as_secs_f32();
+            if age < 1.50 {
+                let alpha = if st.config.reduce_motion {
+                    1.0
+                } else {
+                    let enter = (age / 0.14).clamp(0.0, 1.0);
+                    let exit = ((1.50 - age) / 0.25).clamp(0.0, 1.0);
+                    let fade = enter.min(exit);
+                    1.0 - (1.0 - fade).powi(3)
+                };
+                ui.horizontal_centered(|ui| {
+                    ui.set_opacity(alpha);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    match osd.kind {
+                        OsdKind::Volume | OsdKind::Brightness => {
+                            let (icon, icon_col) = match osd.kind {
+                                OsdKind::Volume if osd.muted => (Icon::VolumeMuted, pal.danger),
+                                OsdKind::Volume => (Icon::Volume, pal.text_primary),
+                                OsdKind::Brightness => (Icon::Sun, pal.text_primary),
+                                _ => unreachable!(),
+                            };
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            paint_icon(ui.painter(), icon, icon_rect.center(), 13.0, icon_col);
+
+                            let bar_w = (ui.available_width() - 4.0).max(40.0);
+                            let (bar_alloc, _) =
+                                ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
+                            let track =
+                                Rect::from_center_size(bar_alloc.center(), Vec2::new(bar_w, 5.0));
+                            let p = ui.painter();
+                            p.rect_filled(track, 2.5, pal.toggle_off);
+                            let frac = if osd.kind == OsdKind::Volume && osd.muted {
+                                0.0
+                            } else {
+                                (osd.value as f32 / 100.0).clamp(0.0, 1.0)
+                            };
+                            if frac > 0.01 {
+                                let fill_w = (bar_w * frac).max(5.0);
+                                let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, 5.0));
+                                p.rect_filled(fill, 2.5, pal.accent);
+                            }
+                        }
+                        OsdKind::BluetoothConnected => {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            paint_icon(
+                                ui.painter(),
+                                Icon::Bluetooth,
+                                icon_rect.center(),
+                                13.0,
+                                pal.accent,
+                            );
+                            if let Some(pct) = osd.battery_pct {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        let col = if pct <= 20 {
+                                            pal.danger
+                                        } else {
+                                            pal.text_primary
+                                        };
+                                        ui.label(rich_semibold(format!("{pct}%"), 11.0, col));
+                                        let (bat_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(15.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        paint_icon(
+                                            ui.painter(),
+                                            Icon::Battery(pct),
+                                            bat_rect.center(),
+                                            13.0,
+                                            col,
+                                        );
+                                    },
+                                );
+                            } else {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(8.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            dot_rect.center(),
+                                            3.2,
+                                            pal.success,
+                                        );
+                                    },
+                                );
+                            }
+                        }
+                        OsdKind::BluetoothDisconnected => {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            paint_icon(
+                                ui.painter(),
+                                Icon::Bluetooth,
+                                icon_rect.center(),
+                                13.0,
+                                pal.text_secondary,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(8.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(
+                                        dot_rect.center(),
+                                        3.2,
+                                        pal.danger,
+                                    );
+                                },
+                            );
+                        }
+                    }
+                });
+                return false;
+            }
+        }
     }
 
     // Apple iPhone Dynamic Island compact pill:

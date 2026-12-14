@@ -9,6 +9,8 @@ pub enum Icon {
     Timer,
     Grid,
     Dashboard,
+    Rocket,
+    AppWindow,
     Terminal,
     Bell,
     Sliders,
@@ -40,6 +42,27 @@ pub enum Icon {
     CheckCircle,
     AlertCircle,
     Trash,
+    Pen,
+    Arrow,
+    Rectangle,
+    Text,
+    Undo,
+    Save,
+    Globe,
+    TextScan,
+    Monitor,
+    MonitorOff,
+    Volume,
+    VolumeMuted,
+    Sun,
+    Wifi,
+    WifiOff,
+    Bluetooth,
+    Moon,
+    Coffee,
+    Headphones,
+    Battery(u8),
+    Controls,
 }
 
 impl Icon {
@@ -53,6 +76,8 @@ impl Icon {
             Icon::Timer => "\u{e1e0}",      // timer
             Icon::Grid => "\u{e0ff}",       // layout-grid
             Icon::Dashboard => "\u{e1c1}",  // layout-dashboard
+            Icon::Rocket => "\u{e286}",     // rocket
+            Icon::AppWindow => "\u{e426}",  // app-window
             Icon::Terminal => "\u{e181}",   // terminal
             Icon::Bell => "\u{e059}",       // bell
             Icon::Sliders => "\u{e29a}",    // sliders-horizontal
@@ -81,12 +106,36 @@ impl Icon {
             Icon::CheckCircle => "\u{e07c}", // check-circle
             Icon::AlertCircle => "\u{e077}", // alert-circle
             Icon::Trash => "\u{e18e}",      // trash-2
+            Icon::Pen
+            | Icon::Arrow
+            | Icon::Rectangle
+            | Icon::Text
+            | Icon::Undo
+            | Icon::Save
+            | Icon::Globe
+            | Icon::TextScan
+            | Icon::Monitor
+            | Icon::MonitorOff
+            | Icon::Volume
+            | Icon::VolumeMuted
+            | Icon::Sun
+            | Icon::Wifi
+            | Icon::WifiOff
+            | Icon::Bluetooth
+            | Icon::Moon
+            | Icon::Coffee
+            | Icon::Headphones
+            | Icon::Battery(_)
+            | Icon::Controls => "",
         }
     }
 }
 
-/// Renders a crisp, anti-aliased Lucide icon glyph optically centered at `center`
+/// Renders a crisp, anti-aliased icon optically centered at `center`
 pub fn paint_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    if paint_vector_icon(painter, icon, center, size, color) {
+        return;
+    }
     let font = FontId::new(size * 1.12, FontFamily::Name("lucide".into()));
     let galley = painter.layout_no_wrap(icon.glyph().to_owned(), font, color);
     let bounds = galley.mesh_bounds;
@@ -100,6 +149,307 @@ pub fn paint_icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color:
         pos.x += size * 0.06;
     }
     painter.galley(pos, galley, color);
+}
+
+fn paint_vector_icon(
+    painter: &Painter,
+    icon: Icon,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+) -> bool {
+    use egui::{Rect, Shape, Stroke, StrokeKind, Vec2};
+
+    let r = size * 0.42;
+    let pt = |x: f32, y: f32| Pos2::new(center.x + x * r, center.y + y * r);
+    let w = (size * 0.1).clamp(1.3, 1.8);
+    let stroke = Stroke::new(w, color);
+
+    match icon {
+        Icon::Pen => {
+            let outline = vec![
+                pt(-0.85, 0.85),
+                pt(-0.66, 0.28),
+                pt(0.42, -0.80),
+                pt(0.80, -0.42),
+                pt(-0.28, 0.66),
+            ];
+            painter.add(Shape::closed_line(outline, stroke));
+            painter.line_segment([pt(0.24, -0.62), pt(0.62, -0.24)], stroke);
+            true
+        }
+        Icon::Arrow => {
+            let tip = pt(0.72, -0.72);
+            painter.line_segment([pt(-0.72, 0.72), tip], stroke);
+            painter.line_segment([tip, pt(0.05, -0.72)], stroke);
+            painter.line_segment([tip, pt(0.72, -0.05)], stroke);
+            true
+        }
+        Icon::Rectangle => {
+            let rect = Rect::from_center_size(center, Vec2::splat(r * 1.6));
+            painter.rect_stroke(rect, 1.5, stroke, StrokeKind::Middle);
+            true
+        }
+        Icon::Text => {
+            painter.line_segment([pt(-0.70, -0.72), pt(0.70, -0.72)], stroke);
+            painter.line_segment([pt(-0.70, -0.72), pt(-0.70, -0.46)], stroke);
+            painter.line_segment([pt(0.70, -0.72), pt(0.70, -0.46)], stroke);
+            painter.line_segment([pt(0.0, -0.72), pt(0.0, 0.76)], stroke);
+            painter.line_segment([pt(-0.30, 0.76), pt(0.30, 0.76)], stroke);
+            true
+        }
+        Icon::Undo => {
+            let tip = pt(-0.72, -0.30);
+            painter.line_segment([tip, pt(-0.32, -0.70)], stroke);
+            painter.line_segment([tip, pt(-0.32, 0.10)], stroke);
+            let mut arc = vec![tip, pt(0.25, -0.30)];
+            for i in 0..=6 {
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + (i as f32 / 6.0) * std::f32::consts::PI;
+                arc.push(pt(0.25 + angle.cos() * 0.45, 0.15 + angle.sin() * 0.45));
+            }
+            arc.push(pt(-0.15, 0.60));
+            painter.add(Shape::line(arc, stroke));
+            true
+        }
+        Icon::Save => {
+            let body = vec![
+                pt(-0.78, -0.78),
+                pt(0.40, -0.78),
+                pt(0.78, -0.40),
+                pt(0.78, 0.78),
+                pt(-0.78, 0.78),
+            ];
+            painter.add(Shape::closed_line(body, stroke));
+            let shutter = Rect::from_min_max(pt(-0.42, -0.78), pt(0.24, -0.26));
+            painter.rect_stroke(shutter, 0.0, stroke, StrokeKind::Middle);
+            let label = Rect::from_min_max(pt(-0.46, 0.14), pt(0.46, 0.78));
+            painter.rect_stroke(label, 0.0, stroke, StrokeKind::Middle);
+            true
+        }
+        Icon::Globe => {
+            let radius = r * 0.88;
+            painter.circle_stroke(center, radius, stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - radius, center.y),
+                    Pos2::new(center.x + radius, center.y),
+                ],
+                stroke,
+            );
+            for sign in [-1.0_f32, 1.0_f32] {
+                let pts: Vec<Pos2> = (0..=8)
+                    .map(|i| {
+                        let t = -std::f32::consts::FRAC_PI_2
+                            + (i as f32 / 8.0) * std::f32::consts::PI;
+                        Pos2::new(
+                            center.x + sign * t.cos() * radius * 0.46,
+                            center.y + t.sin() * radius,
+                        )
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+            true
+        }
+        Icon::TextScan => {
+            // Corner brackets
+            let b = 0.82;
+            let l = 0.42;
+            painter.add(Shape::line(vec![pt(-b, -l), pt(-b, -b), pt(-l, -b)], stroke));
+            painter.add(Shape::line(vec![pt(l, -b), pt(b, -b), pt(b, -l)], stroke));
+            painter.add(Shape::line(vec![pt(b, l), pt(b, b), pt(l, b)], stroke));
+            painter.add(Shape::line(vec![pt(-l, b), pt(-b, b), pt(-b, l)], stroke));
+            // Inner "T"
+            painter.line_segment([pt(-0.38, -0.38), pt(0.38, -0.38)], stroke);
+            painter.line_segment([pt(0.0, -0.38), pt(0.0, 0.44)], stroke);
+            true
+        }
+        Icon::Monitor => {
+            let screen = Rect::from_min_max(pt(-0.84, -0.68), pt(0.84, 0.36));
+            painter.rect_stroke(screen, 1.5, stroke, StrokeKind::Middle);
+            painter.line_segment([pt(0.0, 0.36), pt(0.0, 0.72)], stroke);
+            painter.line_segment([pt(-0.44, 0.72), pt(0.44, 0.72)], stroke);
+            true
+        }
+        Icon::Volume => {
+            let body = vec![
+                pt(-0.80, -0.28),
+                pt(-0.42, -0.28),
+                pt(0.04, -0.68),
+                pt(0.04, 0.68),
+                pt(-0.42, 0.28),
+                pt(-0.80, 0.28),
+            ];
+            painter.add(Shape::closed_line(body, stroke));
+            for radius in [0.36_f32, 0.66_f32] {
+                let pts: Vec<Pos2> = (0..=6)
+                    .map(|i| {
+                        let a = -0.38 * std::f32::consts::PI
+                            + (i as f32 / 6.0) * 0.76 * std::f32::consts::PI;
+                        pt(0.08 + a.cos() * radius, a.sin() * radius)
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+            true
+        }
+        Icon::VolumeMuted => {
+            let body = vec![
+                pt(-0.84, -0.28),
+                pt(-0.46, -0.28),
+                pt(0.00, -0.68),
+                pt(0.00, 0.68),
+                pt(-0.46, 0.28),
+                pt(-0.84, 0.28),
+            ];
+            painter.add(Shape::closed_line(body, stroke));
+            painter.line_segment([pt(0.28, -0.28), pt(0.80, 0.28)], stroke);
+            painter.line_segment([pt(0.28, 0.28), pt(0.80, -0.28)], stroke);
+            true
+        }
+        Icon::Sun => {
+            painter.circle_stroke(center, r * 0.38, stroke);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                painter.line_segment(
+                    [
+                        pt(a.cos() * 0.60, a.sin() * 0.60),
+                        pt(a.cos() * 0.86, a.sin() * 0.86),
+                    ],
+                    stroke,
+                );
+            }
+            true
+        }
+        Icon::MonitorOff => {
+            let screen = Rect::from_min_max(pt(-0.84, -0.68), pt(0.84, 0.36));
+            painter.rect_stroke(screen, 1.5, stroke, StrokeKind::Middle);
+            painter.line_segment([pt(0.0, 0.36), pt(0.0, 0.72)], stroke);
+            painter.line_segment([pt(-0.44, 0.72), pt(0.44, 0.72)], stroke);
+            painter.line_segment([pt(-0.78, -0.78), pt(0.78, 0.78)], stroke);
+            true
+        }
+        Icon::Wifi => {
+            for radius in [0.44_f32, 0.78_f32, 1.12_f32] {
+                let pts: Vec<Pos2> = (0..=8)
+                    .map(|i| {
+                        let a = -0.76 * std::f32::consts::PI
+                            + (i as f32 / 8.0) * 0.52 * std::f32::consts::PI;
+                        pt(a.cos() * radius, 0.56 + a.sin() * radius)
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+            painter.circle_filled(pt(0.0, 0.58), w * 0.72, color);
+            true
+        }
+        Icon::WifiOff => {
+            for radius in [0.44_f32, 0.82_f32] {
+                let pts: Vec<Pos2> = (0..=8)
+                    .map(|i| {
+                        let a = -0.74 * std::f32::consts::PI
+                            + (i as f32 / 8.0) * 0.48 * std::f32::consts::PI;
+                        pt(a.cos() * radius, 0.56 + a.sin() * radius)
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+            painter.circle_filled(pt(0.0, 0.58), w * 0.72, color);
+            painter.line_segment([pt(-0.76, -0.76), pt(0.76, 0.76)], stroke);
+            true
+        }
+        Icon::Bluetooth => {
+            let pts = vec![
+                pt(-0.44, -0.38),
+                pt(0.48, 0.38),
+                pt(0.0, 0.82),
+                pt(0.0, -0.82),
+                pt(0.48, -0.38),
+                pt(-0.44, 0.38),
+            ];
+            painter.add(Shape::line(pts, stroke));
+            true
+        }
+        Icon::Moon => {
+            let mut pts = Vec::with_capacity(20);
+            for i in 0..=10 {
+                let a = -std::f32::consts::FRAC_PI_2
+                    - (i as f32 / 10.0) * 1.34 * std::f32::consts::PI;
+                pts.push(pt(a.cos() * 0.78, a.sin() * 0.78));
+            }
+            for i in 0..=8 {
+                let a = 1.08 + (i as f32 / 8.0) * 3.06;
+                pts.push(pt(0.36 + a.cos() * 0.67, -0.22 + a.sin() * 0.67));
+            }
+            painter.add(Shape::closed_line(pts, stroke));
+            true
+        }
+        Icon::Coffee => {
+            let cup = vec![
+                pt(-0.62, -0.18),
+                pt(0.38, -0.18),
+                pt(0.38, 0.42),
+                pt(0.24, 0.62),
+                pt(-0.48, 0.62),
+                pt(-0.62, 0.42),
+            ];
+            painter.add(Shape::closed_line(cup, stroke));
+            let handle = vec![
+                pt(0.38, -0.06),
+                pt(0.72, -0.06),
+                pt(0.72, 0.32),
+                pt(0.38, 0.32),
+            ];
+            painter.add(Shape::line(handle, stroke));
+            painter.line_segment([pt(-0.72, 0.78), pt(0.48, 0.78)], stroke);
+            painter.line_segment([pt(-0.32, -0.40), pt(-0.24, -0.72)], stroke);
+            painter.line_segment([pt(0.06, -0.40), pt(0.14, -0.72)], stroke);
+            true
+        }
+        Icon::Headphones => {
+            let band: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = -std::f32::consts::PI + (i as f32 / 10.0) * std::f32::consts::PI;
+                    pt(a.cos() * 0.72, 0.08 + a.sin() * 0.72)
+                })
+                .collect();
+            painter.add(Shape::line(band, stroke));
+            let left_cup = Rect::from_min_max(pt(-0.82, 0.08), pt(-0.44, 0.68));
+            let right_cup = Rect::from_min_max(pt(0.44, 0.08), pt(0.82, 0.68));
+            painter.rect_stroke(left_cup, 1.5, stroke, StrokeKind::Middle);
+            painter.rect_stroke(right_cup, 1.5, stroke, StrokeKind::Middle);
+            true
+        }
+        Icon::Battery(pct) => {
+            let body = Rect::from_min_max(pt(-0.84, -0.42), pt(0.64, 0.42));
+            painter.rect_stroke(body, 1.5, stroke, StrokeKind::Middle);
+            let nub = Rect::from_min_max(pt(0.68, -0.18), pt(0.84, 0.18));
+            painter.rect_filled(nub, 0.5, color);
+            let frac = (pct.min(100) as f32) / 100.0;
+            if frac > 0.02 {
+                let fill = Rect::from_min_max(
+                    pt(-0.68, -0.24),
+                    pt(-0.68 + 1.16 * frac, 0.24),
+                );
+                painter.rect_filled(fill, 0.5, color);
+            }
+            true
+        }
+        Icon::Controls => {
+            let knob_r = r * 0.22;
+            // Top slider
+            painter.line_segment([pt(-0.80, -0.38), pt(-0.44, -0.38)], stroke);
+            painter.line_segment([pt(0.0, -0.38), pt(0.80, -0.38)], stroke);
+            painter.circle_stroke(pt(-0.22, -0.38), knob_r, stroke);
+            // Bottom slider
+            painter.line_segment([pt(-0.80, 0.38), pt(0.04, 0.38)], stroke);
+            painter.line_segment([pt(0.48, 0.38), pt(0.80, 0.38)], stroke);
+            painter.circle_stroke(pt(0.26, 0.38), knob_r, stroke);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Procedurally generates a crisp 32x32 RGBA Skar app icon (dark rounded pill with glowing

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudTab {
     Media,
+    Controls,
     Shelf,
     Clipboard,
     Widgets,
@@ -17,13 +18,13 @@ pub enum HudTab {
     Downloads,
     Agents,
     Notifications,
-    IdentifySong,
     Settings,
 }
 
 impl HudTab {
     pub const ALL: [HudTab; 10] = [
         HudTab::Media,
+        HudTab::Controls,
         HudTab::Shelf,
         HudTab::Clipboard,
         HudTab::Widgets,
@@ -31,13 +32,13 @@ impl HudTab {
         HudTab::Downloads,
         HudTab::Agents,
         HudTab::Notifications,
-        HudTab::IdentifySong,
         HudTab::Settings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             HudTab::Media => "Media",
+            HudTab::Controls => "Controls",
             HudTab::Shelf => "Shelf",
             HudTab::Clipboard => "Clips",
             HudTab::Widgets => "Widgets",
@@ -45,7 +46,6 @@ impl HudTab {
             HudTab::Downloads => "Downloads",
             HudTab::Agents => "Agents",
             HudTab::Notifications => "Alerts",
-            HudTab::IdentifySong => "Identify song",
             HudTab::Settings => "Style",
         }
     }
@@ -104,6 +104,8 @@ pub struct WifiShareState {
     pub qr_width: usize,
     pub qr_modules: Vec<bool>,
     pub status: String,
+    /// Why sharing failed or may not work; shown in the shelf until the next start.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,9 +285,167 @@ pub struct AlbumArtState {
     pub revision: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutput {
+    pub id: String,
+    pub description: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BluetoothDevice {
+    pub name: String,
+    pub icon: Option<String>,
+    pub battery_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsdKind {
+    Volume,
+    Brightness,
+    BluetoothConnected,
+    BluetoothDisconnected,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ControlsOsd {
+    pub kind: OsdKind,
+    pub value: u8,
+    pub muted: bool,
+    pub battery_pct: Option<u8>,
+    pub started_at: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ControlsState {
+    pub volume: u8,
+    pub muted: bool,
+    pub brightness: Option<u8>,
+    pub wifi_enabled: bool,
+    pub wifi_ssid: Option<String>,
+    pub bluetooth_powered: bool,
+    pub audio_outputs: Vec<AudioOutput>,
+    pub bluetooth_devices: Vec<BluetoothDevice>,
+    pub keep_awake: bool,
+    pub dark_mode: Option<bool>,
+    pub osd: Option<ControlsOsd>,
+    pub(crate) volume_initialized: bool,
+    pub(crate) brightness_initialized: bool,
+    pub(crate) bluetooth_initialized: bool,
+    pub(crate) suppress_volume_osd_until: Option<Instant>,
+    pub(crate) suppress_brightness_osd_until: Option<Instant>,
+}
+
+impl ControlsState {
+    pub fn apply_volume_reading(
+        &mut self,
+        volume: u8,
+        muted: bool,
+        osd_enabled: bool,
+        now: Instant,
+    ) {
+        if !self.volume_initialized {
+            self.volume = volume;
+            self.muted = muted;
+            self.volume_initialized = true;
+            return;
+        }
+        if self.volume != volume || self.muted != muted {
+            self.volume = volume;
+            self.muted = muted;
+            if osd_enabled && self.suppress_volume_osd_until.is_none_or(|until| now >= until) {
+                self.osd = Some(ControlsOsd {
+                    kind: OsdKind::Volume,
+                    value: volume,
+                    muted,
+                    battery_pct: None,
+                    started_at: now,
+                });
+            }
+        }
+    }
+
+    pub fn apply_brightness_reading(
+        &mut self,
+        brightness: Option<u8>,
+        osd_enabled: bool,
+        now: Instant,
+    ) {
+        if !self.brightness_initialized {
+            self.brightness = brightness;
+            self.brightness_initialized = true;
+            return;
+        }
+        if self.brightness != brightness {
+            self.brightness = brightness;
+            if let Some(val) = brightness {
+                if osd_enabled
+                    && self
+                        .suppress_brightness_osd_until
+                        .is_none_or(|until| now >= until)
+                {
+                    self.osd = Some(ControlsOsd {
+                        kind: OsdKind::Brightness,
+                        value: val,
+                        muted: false,
+                        battery_pct: None,
+                        started_at: now,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn apply_bluetooth_reading(
+        &mut self,
+        powered: bool,
+        devices: Vec<BluetoothDevice>,
+        osd_enabled: bool,
+        now: Instant,
+    ) {
+        if !self.bluetooth_initialized {
+            self.bluetooth_powered = powered;
+            self.bluetooth_devices = devices;
+            self.bluetooth_initialized = true;
+            return;
+        }
+        if osd_enabled {
+            let connected = devices
+                .iter()
+                .find(|d| !self.bluetooth_devices.iter().any(|prev| prev.name == d.name));
+            if let Some(dev) = connected {
+                self.osd = Some(ControlsOsd {
+                    kind: OsdKind::BluetoothConnected,
+                    value: dev.battery_pct.unwrap_or(0),
+                    muted: false,
+                    battery_pct: dev.battery_pct,
+                    started_at: now,
+                });
+            } else {
+                let disconnected = self
+                    .bluetooth_devices
+                    .iter()
+                    .any(|prev| !devices.iter().any(|d| d.name == prev.name));
+                if disconnected {
+                    self.osd = Some(ControlsOsd {
+                        kind: OsdKind::BluetoothDisconnected,
+                        value: 0,
+                        muted: false,
+                        battery_pct: None,
+                        started_at: now,
+                    });
+                }
+            }
+        }
+        self.bluetooth_powered = powered;
+        self.bluetooth_devices = devices;
+    }
+}
+
 pub struct SharedState {
     pub config: AppConfig,
     pub media: MediaInfo,
+    pub seen_players: Vec<String>,
     media_position_at: Instant,
     media_poll_missing_since: Option<Instant>,
     media_near_start: bool,
@@ -301,6 +461,7 @@ pub struct SharedState {
     pub perf: PerfState,
     pub weather: WeatherState,
     pub battery: BatteryInfo,
+    pub controls: ControlsState,
     pub focus: FocusState,
     pub notifications: Vec<NotificationEntry>,
     pub unread_notifications: usize,
@@ -312,8 +473,10 @@ pub struct SharedState {
     pub quit_requested: bool,
     pub settings_open_requested: bool,
     pub command_requested: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub command_shortcut_busy: bool,
+    pub capture_requested: bool,
+    pub capture_shortcut_busy: bool,
     pub style_dirty: bool,
 }
 
@@ -323,6 +486,7 @@ impl SharedState {
         Self {
             config,
             media: MediaInfo::default(),
+            seen_players: Vec::new(),
             media_position_at: Instant::now(),
             media_poll_missing_since: None,
             media_near_start: false,
@@ -343,6 +507,7 @@ impl SharedState {
                 ..Default::default()
             },
             battery: BatteryInfo::default(),
+            controls: ControlsState::default(),
             focus: FocusState::new(work_mins),
             notifications: Vec::new(),
             unread_notifications: 0,
@@ -354,34 +519,59 @@ impl SharedState {
             quit_requested: false,
             settings_open_requested: false,
             command_requested: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             command_shortcut_busy: false,
+            capture_requested: false,
+            capture_shortcut_busy: false,
             style_dirty: false,
         }
     }
 
-    pub fn push_notification(&mut self, app: impl Into<String>, title: impl Into<String>, body: impl Into<String>, is_urgent: bool, is_reminder: bool) {
-        let app_s = app.into();
-        let title_s = title.into();
-        let body_s = body.into();
-        let id = self.next_notif_id;
-        self.next_notif_id += 1;
-
-        self.notifications.insert(
-            0,
+    pub fn push_notification(
+        &mut self,
+        app: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        is_urgent: bool,
+        is_reminder: bool,
+    ) {
+        self.push_notification_entry(
             NotificationEntry {
-                id,
-                app_name: app_s.clone(),
-                title: title_s.clone(),
-                body: body_s.clone(),
+                app_name: app.into(),
+                title: title.into(),
+                body: body.into(),
                 timestamp: Local::now(),
                 is_urgent,
+                ..Default::default()
             },
+            is_reminder,
         );
+    }
+
+    pub fn push_notification_entry(&mut self, mut entry: NotificationEntry, is_reminder: bool) {
+        if entry.id == 0 {
+            entry.id = self.next_notif_id;
+            self.next_notif_id += 1;
+        }
+        let replaced = if let Some(ref key) = entry.replaces_key {
+            let before = self.notifications.len();
+            self.notifications
+                .retain(|n| n.replaces_key.as_deref() != Some(key.as_str()));
+            self.notifications.len() != before
+        } else {
+            false
+        };
+
+        let app_s = entry.app_name.clone();
+        let title_s = entry.title.clone();
+        let body_s = entry.body.clone();
+        let is_urgent = entry.is_urgent;
+
+        self.notifications.insert(0, entry);
         if self.notifications.len() > 60 {
             self.notifications.truncate(60);
         }
-        if self.config.enabled_tabs.notifications {
+        if !replaced && self.config.enabled_tabs.notifications {
             self.unread_notifications += 1;
         }
 
@@ -695,6 +885,34 @@ mod tests {
     }
 
     #[test]
+    fn push_notification_entry_replaces_by_replaces_key() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.push_notification_entry(
+            NotificationEntry {
+                id: 100,
+                app_name: "Spotify".into(),
+                title: "Track 1".into(),
+                replaces_key: Some("Spotify:42".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        st.push_notification_entry(
+            NotificationEntry {
+                id: 101,
+                app_name: "Spotify".into(),
+                title: "Track 2".into(),
+                replaces_key: Some("Spotify:42".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(st.notifications.len(), 1);
+        assert_eq!(st.notifications[0].title, "Track 2");
+        assert_eq!(st.notifications[0].id, 101);
+    }
+
+    #[test]
     fn call_timer_formats_minutes_and_hours() {
         let mut mc = MicCallState {
             call_accumulated_secs: 125,
@@ -776,5 +994,45 @@ mod tests {
             ..Default::default()
         };
         assert!(kick_live.has_track());
+    }
+
+    #[test]
+    fn controls_osd_skips_initial_and_suppressed_readings() {
+        let mut c = ControlsState::default();
+        let t0 = Instant::now();
+
+        // First readings must not trigger OSD.
+        c.apply_volume_reading(45, false, true, t0);
+        assert!(c.osd.is_none());
+        c.apply_brightness_reading(Some(70), true, t0);
+        assert!(c.osd.is_none());
+
+        // Unchanged reading does not trigger OSD.
+        c.apply_volume_reading(45, false, true, t0 + Duration::from_secs(1));
+        assert!(c.osd.is_none());
+
+        // External volume change triggers OSD.
+        c.apply_volume_reading(55, false, true, t0 + Duration::from_secs(2));
+        let osd = c.osd.expect("volume OSD expected");
+        assert_eq!(osd.kind, OsdKind::Volume);
+        assert_eq!(osd.value, 55);
+        assert!(!osd.muted);
+
+        // Suppressed brightness change does not overwrite OSD.
+        c.osd = None;
+        c.suppress_brightness_osd_until = Some(t0 + Duration::from_secs(5));
+        c.apply_brightness_reading(Some(80), true, t0 + Duration::from_secs(3));
+        assert!(c.osd.is_none());
+
+        // External brightness change after suppression window triggers OSD.
+        c.apply_brightness_reading(Some(90), true, t0 + Duration::from_secs(6));
+        let osd = c.osd.expect("brightness OSD expected");
+        assert_eq!(osd.kind, OsdKind::Brightness);
+        assert_eq!(osd.value, 90);
+
+        // Disabled OSD does not trigger.
+        c.osd = None;
+        c.apply_volume_reading(60, true, false, t0 + Duration::from_secs(7));
+        assert!(c.osd.is_none());
     }
 }

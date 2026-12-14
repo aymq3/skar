@@ -4,7 +4,7 @@ use chrono::Local;
 use qrcode::{Color, QrCode};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,15 +13,76 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SERVER_STOP: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
 
+/// Picks the address a phone on the same network can reach. Works without internet access.
 fn detect_lan_ip() -> String {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return addr.ip().to_string();
-            }
+    let routed = UdpSocket::bind("0.0.0.0:0").ok().and_then(|sock| {
+        // `connect` on UDP sends nothing; it only asks the OS which interface routes there.
+        sock.connect("8.8.8.8:80").ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
         }
+    });
+    pick_lan_ip(routed, &interface_ipv4s())
+        .map_or_else(|| "127.0.0.1".into(), |ip| ip.to_string())
+}
+
+/// Prefers the routed private address, then a private address on a physical-looking interface.
+fn pick_lan_ip(routed: Option<Ipv4Addr>, interfaces: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
+    if let Some(ip) = routed.filter(|ip| ip.is_private()) {
+        return Some(ip);
     }
-    "127.0.0.1".into()
+    let virtual_iface = |name: &str| {
+        ["docker", "veth", "virbr", "br-", "vmnet", "vboxnet", "tun", "tap", "wg", "zt", "tailscale"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    };
+    let usable = |ip: &Ipv4Addr| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified();
+    interfaces
+        .iter()
+        .filter(|(name, ip)| usable(ip) && ip.is_private() && !virtual_iface(name))
+        .map(|(_, ip)| *ip)
+        .next()
+        .or(routed.filter(usable))
+        .or_else(|| interfaces.iter().map(|(_, ip)| *ip).find(usable))
+}
+
+#[cfg(target_os = "linux")]
+fn interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
+    let mut found = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list that we free with freeifaddrs below.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return found;
+    }
+    let mut cursor = head;
+    while !cursor.is_null() {
+        // SAFETY: `cursor` walks the list getifaddrs returned and is not used after it is freed.
+        let entry = unsafe { &*cursor };
+        cursor = entry.ifa_next;
+        if entry.ifa_addr.is_null() || entry.ifa_flags & libc::IFF_UP as u32 == 0 {
+            continue;
+        }
+        // SAFETY: ifa_addr is non-null; sa_family tells us it is a sockaddr_in.
+        let addr = unsafe { &*entry.ifa_addr };
+        if i32::from(addr.sa_family) != libc::AF_INET {
+            continue;
+        }
+        let v4 = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+        let ip = Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr));
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        found.push((name, ip));
+    }
+    // SAFETY: `head` came from a successful getifaddrs call.
+    unsafe { libc::freeifaddrs(head) };
+    found
+}
+
+#[cfg(not(target_os = "linux"))]
+fn interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
+    Vec::new()
 }
 
 fn generate_token() -> String {
@@ -53,6 +114,7 @@ pub fn start_wifi_server(state: AppStateHandle) {
         Err(e) => {
             if let Ok(mut st) = state.lock() {
                 st.wifi_share.status = format!("Bind error: {}", e);
+                st.wifi_share.error = Some(format!("Couldn't start sharing: {e}"));
             }
             return;
         }
@@ -80,6 +142,9 @@ pub fn start_wifi_server(state: AppStateHandle) {
         st.wifi_share.qr_width = qr_width;
         st.wifi_share.qr_modules = qr_modules;
         st.wifi_share.status = "Ready — scan QR on same Wi-Fi".into();
+        st.wifi_share.error = (st.wifi_share.lan_ip == "127.0.0.1").then(|| {
+            "No network connection found. Your phone can't reach this computer.".into()
+        });
     }
 
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -101,7 +166,14 @@ pub fn start_wifi_server(state: AppStateHandle) {
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(60));
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        if let Ok(mut st) = state.lock() {
+                            st.wifi_share.running = false;
+                            st.wifi_share.status = "Wi-Fi Share stopped".into();
+                            st.wifi_share.error = Some(format!("Sharing stopped: {e}"));
+                        }
+                        break;
+                    }
                 }
             }
         })
@@ -185,23 +257,19 @@ fn handle_client(mut stream: TcpStream, state: AppStateHandle, expected_token: &
             let _ = write_response(&mut stream, "404 Not Found", "text/plain", b"File not found");
         }
     } else if method == "POST" && path == "/upload" {
-        if content_length == 0 || content_length > 250 * 1024 * 1024 {
+        if content_length == 0 || content_length as u64 > MAX_UPLOAD_BYTES {
             let _ = write_response(
                 &mut stream,
                 "400 Bad Request",
                 "text/plain",
-                b"Empty or oversized upload (>250MB)",
+                b"Empty or oversized upload (over 4 GB)",
             );
-            return;
-        }
-        let mut body = vec![0u8; content_length];
-        if reader.read_exact(&mut body).is_err() {
             return;
         }
         let safe_name: String = upload_name
             .replace("..", "_")
             .chars()
-            .filter(|c| *c != '/' && *c != '\\' && *c != '\0')
+            .filter(|c| *c != '/' && *c != '\\' && !c.is_control())
             .collect();
         let safe_name = if safe_name.is_empty() {
             "phone-file.bin".into()
@@ -214,8 +282,7 @@ fn handle_client(mut stream: TcpStream, state: AppStateHandle, expected_token: &
             .join("Skar-Received");
         let _ = fs::create_dir_all(&recv_dir);
         let dest = unique_path(&recv_dir, &safe_name);
-        if fs::write(&dest, &body).is_ok() {
-            let size = body.len() as u64;
+        if let Some(size) = receive_upload(&mut reader, content_length as u64, &dest) {
             let file_id = format!("up-{}", Local::now().timestamp_millis());
             let display_name = dest
                 .file_name()
@@ -250,6 +317,24 @@ fn handle_client(mut stream: TcpStream, state: AppStateHandle, expected_token: &
     }
 }
 
+const MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Streams the request body to `dest` instead of holding the whole upload in memory.
+/// Removes the partial file if the phone disconnects early.
+fn receive_upload(body: &mut impl Read, expected: u64, dest: &Path) -> Option<u64> {
+    let written = File::create(dest).ok().and_then(|file| {
+        let mut out = std::io::BufWriter::new(file);
+        let copied = std::io::copy(&mut body.take(expected), &mut out).ok()?;
+        out.flush().ok()?;
+        Some(copied)
+    });
+    if written == Some(expected) {
+        return written;
+    }
+    let _ = fs::remove_file(dest);
+    None
+}
+
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() {
@@ -269,7 +354,13 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
             return next;
         }
     }
-    candidate
+    // Never overwrite an existing file.
+    dir.join(format!(
+        "{}-{}{}",
+        stem,
+        chrono::Local::now().timestamp_millis(),
+        ext
+    ))
 }
 
 fn stream_file(stream: &mut TcpStream, file: &ShelfFile) {
@@ -278,7 +369,12 @@ fn stream_file(stream: &mut TcpStream, file: &ShelfFile) {
         return;
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let safe_disp = file.name.replace('"', "_");
+    // Quotes and control characters (CR/LF) must not reach the response headers.
+    let safe_disp: String = file
+        .name
+        .chars()
+        .map(|c| if c == '"' || c.is_control() { '_' } else { c })
+        .collect();
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{}\"\r\nConnection: close\r\n\r\n",
         len, safe_disp
@@ -286,15 +382,8 @@ fn stream_file(stream: &mut TcpStream, file: &ShelfFile) {
     if stream.write_all(header.as_bytes()).is_err() {
         return;
     }
-    let mut buf = [0u8; 32768];
-    while let Ok(n) = f.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        if stream.write_all(&buf[..n]).is_err() {
-            break;
-        }
-    }
+    // io::copy retries interrupted reads, so the body always matches Content-Length.
+    let _ = std::io::copy(&mut f, stream);
 }
 
 fn write_response(
@@ -387,6 +476,37 @@ fn html_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uploads_stream_to_disk_and_drop_partial_files() {
+        let dir = std::env::temp_dir().join(format!("skar-upload-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("full.bin");
+        assert_eq!(receive_upload(&mut &b"hello"[..], 5, &full), Some(5));
+        assert_eq!(fs::read(&full).unwrap(), b"hello");
+        let short = dir.join("short.bin");
+        assert_eq!(receive_upload(&mut &b"hel"[..], 5, &short), None);
+        assert!(!short.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lan_ip_works_offline_and_skips_virtual_interfaces() {
+        let ifaces = vec![
+            ("lo".to_string(), Ipv4Addr::new(127, 0, 0, 1)),
+            ("docker0".to_string(), Ipv4Addr::new(172, 17, 0, 1)),
+            ("wlan0".to_string(), Ipv4Addr::new(192, 168, 1, 42)),
+        ];
+        // No internet route at all: use the Wi-Fi address, not docker or loopback.
+        assert_eq!(pick_lan_ip(None, &ifaces), Some(Ipv4Addr::new(192, 168, 1, 42)));
+        // A routed private address wins.
+        let routed = Some(Ipv4Addr::new(10, 0, 0, 5));
+        assert_eq!(pick_lan_ip(routed, &ifaces), routed);
+        // A routed public address loses to a private LAN address.
+        let public = Some(Ipv4Addr::new(203, 0, 113, 9));
+        assert_eq!(pick_lan_ip(public, &ifaces), Some(Ipv4Addr::new(192, 168, 1, 42)));
+        assert_eq!(pick_lan_ip(None, &ifaces[..1]), None);
+    }
     use crate::config::AppConfig;
     use crate::state::SharedState;
 

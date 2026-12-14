@@ -266,6 +266,9 @@ pub fn draw_shelf_tab(
                                 .monospace()
                                 .color(pal.text_secondary),
                         );
+                        if let Some(error) = &st.wifi_share.error {
+                            ui.label(RichText::new(error).size(9.5).color(pal.warning));
+                        }
                     });
                 } else {
                     ui.add_space(26.0);
@@ -281,6 +284,9 @@ pub fn draw_shelf_tab(
                                 .size(10.0)
                                 .color(pal.text_secondary),
                         );
+                        if let Some(error) = &st.wifi_share.error {
+                            ui.label(RichText::new(error).size(10.0).color(pal.danger));
+                        }
                     });
                 }
             });

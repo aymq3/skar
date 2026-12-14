@@ -196,10 +196,23 @@ fn default_true() -> bool {
     true
 }
 
+fn default_hover_delay_ms() -> u32 {
+    150
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DisplayMode {
+    #[default]
+    Primary,
+    Named(String),
+    FollowCursor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredEnabledTabs")]
 pub struct EnabledTabs {
     pub media: bool,
+    pub controls: bool,
     pub shelf: bool,
     pub clipboard: bool,
     pub widgets: bool,
@@ -207,13 +220,13 @@ pub struct EnabledTabs {
     pub downloads: bool,
     pub agents: bool,
     pub notifications: bool,
-    pub identify_song: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct StoredEnabledTabs {
     media: Option<bool>,
+    controls: Option<bool>,
     shelf: Option<bool>,
     clipboard: Option<bool>,
     widgets: Option<bool>,
@@ -223,13 +236,13 @@ struct StoredEnabledTabs {
     downloads: Option<bool>,
     agents: Option<bool>,
     notifications: Option<bool>,
-    identify_song: Option<bool>,
 }
 
 impl From<StoredEnabledTabs> for EnabledTabs {
     fn from(stored: StoredEnabledTabs) -> Self {
         Self {
             media: stored.media.unwrap_or(true),
+            controls: stored.controls.unwrap_or(true),
             shelf: stored.shelf.unwrap_or(true),
             clipboard: stored.clipboard.unwrap_or(true),
             widgets: stored
@@ -239,7 +252,6 @@ impl From<StoredEnabledTabs> for EnabledTabs {
             downloads: stored.downloads.unwrap_or(true),
             agents: stored.agents.unwrap_or(true),
             notifications: stored.notifications.unwrap_or(true),
-            identify_song: stored.identify_song.unwrap_or(true),
         }
     }
 }
@@ -251,11 +263,12 @@ impl Default for EnabledTabs {
 }
 
 impl EnabledTabs {
-    pub const COUNT: usize = 8 + cfg!(target_os = "windows") as usize;
+    pub const COUNT: usize = 9;
 
     pub fn is_enabled(&self, tab: crate::state::HudTab) -> bool {
         match tab {
             crate::state::HudTab::Media => self.media,
+            crate::state::HudTab::Controls => self.controls,
             crate::state::HudTab::Shelf => self.shelf,
             crate::state::HudTab::Clipboard => self.clipboard,
             crate::state::HudTab::Widgets => self.widgets,
@@ -263,7 +276,6 @@ impl EnabledTabs {
             crate::state::HudTab::Downloads => self.downloads,
             crate::state::HudTab::Agents => self.agents,
             crate::state::HudTab::Notifications => self.notifications,
-            crate::state::HudTab::IdentifySong => cfg!(target_os = "windows") && self.identify_song,
             crate::state::HudTab::Settings => false,
         }
     }
@@ -386,7 +398,7 @@ pub struct InGameReminder {
     pub enabled: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SwitchStyle {
     Windows,
@@ -398,7 +410,7 @@ pub enum SwitchStyle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub alt_tab: SwitchStyle,
     pub commands: crate::commands::Preferences,
     pub calculations: Vec<(String,String)>,
@@ -407,14 +419,27 @@ pub struct AppConfig {
     #[serde(default)]
     pub custom_theme: CustomThemeColors,
     pub shape: HudShape,
+    #[serde(default)]
+    pub display_mode: DisplayMode,
     pub hover_expand: bool,
+    #[serde(default = "default_hover_delay_ms")]
+    pub hover_delay_ms: u32,
+    #[serde(default)]
+    pub open_on_click_only: bool,
+    #[serde(default = "default_true")]
+    pub double_click_hides: bool,
     pub reduce_motion: bool,
+    #[serde(default = "default_true")]
+    pub osd_enabled: bool,
     pub interface_sounds: bool,
     pub controller_haptics: bool,
     pub pin_open: bool,
     pub show_perf_strip_in_compact: bool,
     pub fullscreen_overlay_mode: bool,
     pub hide_function_key: u8,
+    pub capture_shortcut: usize,
+    pub capture_save_without_asking: bool,
+    pub capture_folder: String,
     pub browser_auto_hide: bool,
     pub browser_bar_length: f32,
     pub browser_bar_color: Option<[u8; 3]>,
@@ -450,6 +475,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_lyrics: bool,
     #[serde(default)]
+    pub media_player_filter: Vec<String>,
+    #[serde(default)]
     pub settings_light_mode: bool,
     #[serde(default)]
     pub enabled_tabs: EnabledTabs,
@@ -467,9 +494,14 @@ impl Default for AppConfig {
             pastel_palette: PastelPalette::Lavender,
             custom_theme: CustomThemeColors::default(),
             shape: HudShape::Notch,
+            display_mode: DisplayMode::Primary,
             hover_expand: true,
+            hover_delay_ms: 150,
+            open_on_click_only: false,
+            double_click_hides: true,
             reduce_motion: false,
-            #[cfg(windows)]
+            osd_enabled: true,
+            #[cfg(any(windows, target_os = "linux"))]
             alt_tab: SwitchStyle::Windows,
             interface_sounds: false,
             controller_haptics: false,
@@ -477,6 +509,9 @@ impl Default for AppConfig {
             show_perf_strip_in_compact: false,
             fullscreen_overlay_mode: true,
             hide_function_key: 8,
+            capture_shortcut: 1,
+            capture_save_without_asking: false,
+            capture_folder: String::new(),
             browser_auto_hide: true,
             browser_bar_length: 200.0,
             browser_bar_color: None,
@@ -500,6 +535,7 @@ impl Default for AppConfig {
             media_ambient_color: true,
             media_blur_pct: 80.0,
             show_lyrics: true,
+            media_player_filter: Vec::new(),
             settings_light_mode: false,
             enabled_tabs: EnabledTabs::default(),
             widgets: WidgetConfig::default(),

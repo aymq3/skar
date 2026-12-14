@@ -24,6 +24,9 @@ use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Scanning every process is the watcher's main cost, so it runs less often than the
+/// session-file checks: hooks from the browser/CLI bridge still arrive instantly.
+const PROCESS_SCAN_INTERVAL: Duration = Duration::from_secs(4);
 const BRIDGE_ADDR: &str = "127.0.0.1:47630";
 const FINISHED_RETENTION_SECS: i64 = 15 * 60;
 const HOOK_TTL_SECS: u64 = 30 * 60;
@@ -352,6 +355,15 @@ pub fn spawn_agents_service(state: AppStateHandle) {
 
 fn run_bridge_server(state: AppStateHandle) {
     let Ok(listener) = TcpListener::bind(BRIDGE_ADDR) else {
+        if let Ok(mut st) = state.lock() {
+            st.push_notification(
+                "Skar",
+                "Agents Bridge unavailable",
+                "Port 47630 is in use by another app.",
+                false,
+                false,
+            );
+        }
         return;
     };
     for stream in listener.incoming().flatten() {
@@ -362,12 +374,9 @@ fn run_bridge_server(state: AppStateHandle) {
 }
 
 fn handle_bridge_connection(mut stream: std::net::TcpStream, state: &AppStateHandle) {
-    let mut buf = [0u8; 16 * 1024];
-    let n = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => n,
-        _ => return,
+    let Some((req, body)) = super::read_http_request(&mut stream, 16 * 1024) else {
+        return;
     };
-    let req = String::from_utf8_lossy(&buf[..n]);
     let first_line = req.lines().next().unwrap_or("");
 
     let (status_line, resp_body) = if first_line.starts_with("OPTIONS ") {
@@ -375,8 +384,7 @@ fn handle_bridge_connection(mut stream: std::net::TcpStream, state: &AppStateHan
     } else if first_line.starts_with("GET /health") {
         ("HTTP/1.1 200 OK", r#"{"ok":true,"service":"skar-agents"}"#.into())
     } else if first_line.starts_with("POST /agent-event") {
-        let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
-        match parse_hook_payload(body) {
+        match parse_hook_payload(body.trim()) {
             Some(rec) => {
                 if let Ok(mut b) = bridge().lock() {
                     b.dismissed.remove(&rec.id);
@@ -503,6 +511,15 @@ fn run_watcher(state: AppStateHandle) {
     let self_pid = std::process::id();
 
     loop {
+        let tab_enabled = state
+            .lock()
+            .map(|st| st.config.enabled_tabs.agents)
+            .unwrap_or(true);
+        if !tab_enabled {
+            // Nothing shows agents while their tab is off, so skip the process scan.
+            thread::sleep(Duration::from_secs(5));
+            continue;
+        }
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -772,7 +789,7 @@ fn run_watcher(state: AppStateHandle) {
             st.agents = out;
         }
 
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(PROCESS_SCAN_INTERVAL);
     }
 }
 

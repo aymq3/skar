@@ -2,7 +2,7 @@ use super::{
     icons::{paint_icon, Icon},
     widgets,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::commands::desktop;
 use crate::{
     commands::{self, Preferences, Source, Source::*, SOURCES},
@@ -28,20 +28,25 @@ enum Action {
     Mic,
     Media(MediaCommand),
     System(SystemAction),
+    CaptureScreen,
+    ToggleWifi,
+    ToggleBluetooth,
+    KeepAwake,
+    ScreenOff,
     Ask(String),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Window(desktop::Window),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Tab(usize),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Desktop(bool),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Voice,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Mute,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     SetVolume(u8),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     EmojiPanel,
 }
 struct Row {
@@ -55,8 +60,10 @@ impl Row {
         match &self.action {
             Action::Clip(id) => Some(format!("clip/{id}")),
             Action::Calculation(_) | Action::Ask(_) => None,
-            #[cfg(windows)]
-            Action::Tab(_) | Action::Window(_) => None,
+            #[cfg(any(windows, target_os = "linux"))]
+            Action::Tab(_) => None,
+            #[cfg(any(windows, target_os = "linux"))]
+            Action::Window(_) => None,
             Action::Path(path) => Some(format!("{:?}/{}", self.source, path.display())),
             Action::Script(path) => Some(format!("Scripts/{path}")),
             _ => Some(format!("{:?}/{}", self.source, self.title)),
@@ -67,7 +74,15 @@ impl Row {
             Action::Copy(_) => "Copy",
             Action::Browse(_) => "Browse",
             Action::Settings => "Configure",
-            Action::Media(_) | Action::System(_) => "Run",
+            Action::Media(_)
+            | Action::System(_)
+            | Action::CaptureScreen
+            | Action::ToggleWifi
+            | Action::ToggleBluetooth
+            | Action::KeepAwake
+            | Action::ScreenOff => "Run",
+            #[cfg(any(windows, target_os = "linux"))]
+            Action::EmojiPanel => "Open",
             _ => self.source.action(),
         }
     }
@@ -77,7 +92,8 @@ fn icon(s: Source) -> Icon {
     match s {
         Apps => Icon::Grid,
         Files => Icon::Folder,
-        Windows | Workspaces => Icon::Dashboard,
+        Windows => Icon::AppWindow,
+        Workspaces => Icon::Dashboard,
         Tabs | Links => Icon::External,
         Clipboard => Icon::Clipboard,
         Snippets => Icon::Copy,
@@ -111,21 +127,21 @@ pub(super) struct Palette {
     settings: bool,
     editing: Option<(String, String)>,
     filter: usize,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     shortcut: Option<usize>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     windows: Vec<desktop::Window>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     session: Option<desktop::Tabs>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     tabs: Vec<(String, desktop::Window)>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     loading_tabs: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     volume: Option<(u8, bool)>,
     #[cfg(windows)]
     emoji_loaded: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     previous: Option<desktop::Window>,
 }
 
@@ -141,7 +157,7 @@ impl Palette {
         self.filter = 0;
         self.editing = None;
         self.focus = true;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.tabs.clear();
             self.session = None;
@@ -157,7 +173,7 @@ impl Palette {
         self.focused = false;
         self.browse(None, ctx);
         self.items.clear();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.previous = if prefs.paste {
                 desktop::previous_window()
@@ -170,7 +186,7 @@ impl Palette {
                 vec![]
             };
             self.volume = if prefs.enabled(Audio) {
-                platform::windows::speaker_volume(None, false)
+                platform::speaker_volume(None, false)
             } else {
                 None
             };
@@ -209,7 +225,7 @@ impl Palette {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(session) = &self.session {
             match session.names.try_recv() {
                 Ok(names) => {
@@ -251,7 +267,7 @@ impl Palette {
             return false;
         };
         let toggle = std::mem::take(&mut st.command_requested);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let toggle = {
             let key = st.config.commands.shortcut;
             if self.shortcut != Some(key) {
@@ -270,12 +286,13 @@ impl Palette {
                 self.pending = None;
                 self.index = None;
                 self.items.clear();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     self.session = None;
                     self.tabs.clear();
-                    self.windows.clear();
                 }
+                #[cfg(any(windows, target_os = "linux"))]
+                self.windows.clear();
             }
             return false;
         }
@@ -340,12 +357,13 @@ impl Palette {
             self.index = None;
             self.items.clear();
             self.pending = None;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
                 self.session = None;
                 self.tabs.clear();
-                self.windows.clear();
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            self.windows.clear();
             ctx.request_repaint();
         }
         std::mem::take(&mut self.settings)
@@ -408,7 +426,7 @@ impl Palette {
                     System => "Desktop and system actions",
                     Scripts => "Run a trusted local command",
                     Links => "Use a saved website or search template",
-                    Dictation => "Capture text with Windows voice typing",
+                    Dictation => "Capture text with voice typing",
                     Chat => "Ask a local model",
                 };
                 add(s, name, detail, Action::Browse(s), 2);
@@ -445,12 +463,12 @@ impl Palette {
             for (ch, name) in commands::emojis() {
                 add(Emoji, name, ch, Action::Copy(ch.into()), 6);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if !root {
                 add(
                     Emoji,
                     "More emoji and symbols",
-                    "Windows picker",
+                    if cfg!(windows) { "Windows picker" } else { "System picker" },
                     Action::EmojiPanel,
                     7,
                 );
@@ -459,19 +477,20 @@ impl Palette {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if enabled(Windows) {
             for w in &self.windows {
                 add(Windows, &w.title, "", Action::Window(w.clone()), 4);
             }
         }
-        #[cfg(windows)]
-        {
-            if self.source == Some(Tabs) {
-                for (i, (name, w)) in self.tabs.iter().enumerate() {
-                    add(Tabs, name, &w.title, Action::Tab(i), 3);
-                }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.source == Some(Tabs) {
+            for (i, (name, w)) in self.tabs.iter().enumerate() {
+                add(Tabs, name, &w.title, Action::Tab(i), 3);
             }
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        {
             add(
                 Workspaces,
                 "Previous desktop",
@@ -480,10 +499,17 @@ impl Palette {
                 5,
             );
             add(Workspaces, "Next desktop", "", Action::Desktop(true), 5);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        {
             add(
                 Dictation,
                 "Start voice typing",
-                "Windows voice typing in the search field",
+                if cfg!(windows) {
+                    "Windows voice typing in the search field"
+                } else {
+                    "nerd-dictation types into the search field"
+                },
                 Action::Voice,
                 5,
             );
@@ -498,7 +524,7 @@ impl Palette {
             }
         }
         if enabled(Audio) {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some((v, mute)) = self.volume {
                 add(
                     Audio,
@@ -530,6 +556,11 @@ impl Palette {
         ] {
             add(System, title, "", Action::System(cmd), 5);
         }
+        add(System, "Capture screen", "", Action::CaptureScreen, 5);
+        add(System, "Toggle Wi-Fi", "", Action::ToggleWifi, 5);
+        add(System, "Toggle Bluetooth", "", Action::ToggleBluetooth, 5);
+        add(System, "Keep awake", "", Action::KeepAwake, 5);
+        add(System, "Screen off", "", Action::ScreenOff, 5);
         for item in &p.entries {
             if !enabled(item.kind) {
                 continue;
@@ -601,7 +632,7 @@ impl Palette {
                 if item.source == Apps { 3 } else { 7 },
             );
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if enabled(Audio) {
             let volume = lower
                 .strip_prefix("volume ")
@@ -960,14 +991,14 @@ impl Palette {
         }
         if n == 0 {
             let loading = self.index.is_some();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let loading = loading || self.loading_tabs;
             let msg = if loading {
                 "Searching…"
             } else {
                 match self.source {
                     Some(Calculator) => "Enter an expression. Copy a result to save it here.",
-                    Some(Tabs) => "No accessible browser tabs found.",
+                    Some(Tabs) => desktop_tabs_hint(),
                     Some(Scripts) | Some(Snippets) | Some(Links) => {
                         "Add an entry in Settings › Command Palette › Custom commands."
                     }
@@ -1196,7 +1227,7 @@ impl Palette {
             if let Err(e) = self.execute(&row.action, p, state, &ctx) {
                 self.error = e;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if !self.open
                 && p.paste
                 && matches!(row.source, Snippets | Emoji | Clipboard | Dictation)
@@ -1305,20 +1336,20 @@ impl Palette {
             }
             Action::Volume(direction) => {
                 platform::adjust_volume(*direction * p.volume_step.clamp(1, 5) as i32);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
-                    self.volume = platform::windows::speaker_volume(None, false);
+                    self.volume = platform::speaker_volume(None, false);
                 }
                 close = false;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::SetVolume(value) => {
-                self.volume = platform::windows::speaker_volume(Some(*value), false);
+                self.volume = platform::speaker_volume(Some(*value), false);
                 self.volume.ok_or("Audio device unavailable")?;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::Mute => {
-                self.volume = platform::windows::speaker_volume(None, true);
+                self.volume = platform::speaker_volume(None, true);
                 self.volume.ok_or("Audio device unavailable")?;
                 close = false;
             }
@@ -1333,19 +1364,44 @@ impl Palette {
             Action::System(action) => {
                 platform::perform_system_action(*action)?;
             }
+            Action::CaptureScreen => {
+                if let Ok(mut st) = state.lock() {
+                    st.capture_requested = true;
+                }
+            }
+            Action::ToggleWifi => {
+                let enabled = state.lock().map(|st| st.controls.wifi_enabled).unwrap_or(false);
+                crate::services::system_controls::set_wifi(state, !enabled);
+            }
+            Action::ToggleBluetooth => {
+                let powered = state
+                    .lock()
+                    .map(|st| st.controls.bluetooth_powered)
+                    .unwrap_or(false);
+                crate::services::system_controls::set_bluetooth(state, !powered);
+            }
+            Action::KeepAwake => {
+                crate::services::system_controls::toggle_keep_awake(state);
+            }
+            Action::ScreenOff => {
+                crate::services::system_controls::turn_screen_off();
+            }
             Action::Ask(text) => {
                 self.ask(text.clone(), p, ctx);
                 close = false;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::Window(w) => {
                 if !w.focus() {
                     return Err("Could not focus window".into());
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::Tab(i) => {
-                if !self.tabs[*i].1.focus() {
+                // Linux tab lists come from the extension, which raises its own window if
+                // the X window could not be matched.
+                let window = &self.tabs.get(*i).ok_or("Tab unavailable")?.1;
+                if !window.focus() && cfg!(windows) {
                     return Err("Browser unavailable".into());
                 }
                 self.session
@@ -1355,17 +1411,17 @@ impl Palette {
                     .send(*i)
                     .map_err(|_| "Tab unavailable")?;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::Desktop(right) => desktop::switch_desktop(*right),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::Voice => {
                 self.browse(Some(Dictation), ctx);
-                desktop::dictate();
+                desktop::dictate()?;
                 close = false;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Action::EmojiPanel => {
-                desktop::all_emoji();
+                desktop::all_emoji()?;
                 self.focus = true;
                 close = false;
             }
@@ -1375,6 +1431,14 @@ impl Palette {
         ctx.request_repaint();
         Ok(())
     }
+}
+
+fn desktop_tabs_hint() -> &'static str {
+    #[cfg(target_os = "linux")]
+    if !crate::services::browser_tabs::connected() {
+        return "Add the Skar Tab Bridge extension to your browser to list tabs here.";
+    }
+    "No accessible browser tabs found."
 }
 
 #[cfg(test)]
@@ -1443,3 +1507,4 @@ mod tests {
         assert_eq!(palette.rows(&st)[0].detail, "🚀");
     }
 }
+

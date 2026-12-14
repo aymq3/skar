@@ -1,7 +1,7 @@
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message?.type !== "skar-playback" || !sender.tab || sender.frameId !== 0) return;
 
-  fetch("http://127.0.0.1:47630/playback", {
+  fetch("http://127.0.0.1:47631/playback", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

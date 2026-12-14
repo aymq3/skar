@@ -105,14 +105,28 @@ pub(super) fn copy_image(clipboard: &mut Clipboard, image: &RgbaImage) -> Result
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn save_image(image: &RgbaImage) -> Result<Option<String>, String> {
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("Save screen selection")
-        .set_file_name("Skar selection.png")
-        .add_filter("PNG image", &["png"])
-        .save_file()
-    else {
-        return Ok(None);
+pub(super) fn save_image(
+    image: &RgbaImage,
+    dir: &std::path::Path,
+    file_name: &str,
+    save_without_asking: bool,
+) -> Result<Option<String>, String> {
+    let path = if save_without_asking {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("Couldn't create the save folder. {error}"))?;
+        dir.join(file_name)
+    } else {
+        let _ = std::fs::create_dir_all(dir);
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save screen selection")
+            .set_directory(dir)
+            .set_file_name(file_name)
+            .add_filter("PNG image", &["png"])
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        path
     };
     image
         .save_with_format(&path, image::ImageFormat::Png)
@@ -120,7 +134,7 @@ pub(super) fn save_image(image: &RgbaImage) -> Result<Option<String>, String> {
         .map_err(|error| format!("Couldn't save the image. {error}"))
 }
 
-pub(super) fn read_text(image: &RgbaImage) -> Result<String, String> {
+pub(crate) fn read_text(image: &RgbaImage) -> Result<String, String> {
     let text = recognize_text(image)?;
     if text.trim().is_empty() {
         return Err("No text was found in the selection.".into());

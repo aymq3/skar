@@ -1,0 +1,509 @@
+use super::*;
+
+pub(super) fn draw(
+    ui: &mut Ui,
+    st: &mut SharedState,
+    capture_folder_rx: &mut Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    slider_dirty: &mut bool,
+    wayland_banner_dismissed: &mut bool,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+) {
+    if let Some(rx) = capture_folder_rx.as_ref() {
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                st.config.capture_folder = path.to_string_lossy().into_owned();
+                st.config.save();
+                *capture_folder_rx = None;
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                *capture_folder_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    page_header(
+        ui,
+        pal,
+        "Behavior",
+        "Control how the HUD responds and starts with your system.",
+    );
+    if platform::is_wayland_session() && !*wayland_banner_dismissed {
+        draw_wayland_banner(ui, pal, wayland_banner_dismissed);
+        ui.add_space(12.0);
+    }
+    subsection_header(ui, pal, "Screen capture");
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use crate::commands::CAPTURE_SHORTCUTS;
+        let idx = &mut st.config.capture_shortcut;
+        let old = *idx;
+        setting_row(
+            ui,
+            pal,
+            highlight,
+            "capture_shortcut",
+            "Screen capture shortcut",
+            None,
+            |ui| {
+                egui::ComboBox::from_id_salt("capture_shortcut_key")
+                    .selected_text(*CAPTURE_SHORTCUTS.get(*idx).unwrap_or(&"Off"))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for (i, name) in CAPTURE_SHORTCUTS.iter().enumerate() {
+                            ui.selectable_value(idx, i, *name);
+                        }
+                    });
+            },
+        );
+        if old != *idx {
+            st.config.save();
+        }
+        if st.capture_shortcut_busy {
+            ui.colored_label(
+                pal.theme_palette().warning,
+                "Shortcut unavailable. Choose another combination.",
+            );
+        }
+    }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "capture_save_without_asking",
+        &mut st.config.capture_save_without_asking,
+        "Save screenshots without asking",
+        None,
+    ) {
+        st.config.save();
+    }
+    let folder_desc = if st.config.capture_folder.is_empty() {
+        "Pictures/Screenshots".to_owned()
+    } else {
+        st.config.capture_folder.clone()
+    };
+    setting_row(
+        ui,
+        pal,
+        highlight,
+        "capture_folder",
+        "Screenshot folder",
+        Some(&folder_desc),
+        |ui| {
+            let picking = capture_folder_rx.is_some();
+            if ui
+                .add_enabled(!picking, egui::Button::new("Choose…"))
+                .clicked()
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                *capture_folder_rx = Some(rx);
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let picked = rfd::FileDialog::new().pick_folder();
+                    let _ = tx.send(picked);
+                    ctx.request_repaint();
+                });
+            }
+        },
+    );
+    subsection_header(ui, pal, "Interaction");
+
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "hover_expand",
+        &mut st.config.hover_expand,
+        "Hover to expand",
+        Some("Expand after hovering briefly"),
+    ) {
+        st.config.save();
+    }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "open_on_click_only",
+        &mut st.config.open_on_click_only,
+        "Open on click only",
+        Some("Click the collapsed bar to expand instead of hovering"),
+    ) {
+        st.config.save();
+    }
+    ui.add_enabled_ui(!st.config.open_on_click_only, |ui| {
+        let mut delay_ms = st.config.hover_delay_ms as f32;
+        let (changed_d, commit_d) = slider_row(
+            ui,
+            pal,
+            highlight,
+            "hover_delay_ms",
+            "Hover delay",
+            Some("How long to hover before expanding"),
+            &mut delay_ms,
+            0.0,
+            1000.0,
+            " ms",
+            slider_dirty,
+        );
+        if changed_d {
+            st.config.hover_delay_ms = delay_ms.round().clamp(0.0, 1000.0) as u32;
+        }
+        if commit_d {
+            st.config.save();
+        }
+    });
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "double_click_hides",
+        &mut st.config.double_click_hides,
+        "Double-click to hide",
+        Some("Double-click an empty area of the collapsed bar to hide the HUD"),
+    ) {
+        st.config.save();
+    }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "pin_open",
+        &mut st.config.pin_open,
+        "Pin expanded",
+        None,
+    ) {
+        st.config.save();
+    }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "fullscreen_overlay",
+        &mut st.config.fullscreen_overlay_mode,
+        "Always on top",
+        Some("Float above fullscreen windows"),
+    ) {
+        st.style_dirty = true;
+        st.config.save();
+    }
+    ui.add_enabled_ui(st.config.fullscreen_overlay_mode, |ui| {
+        let key = &mut st.config.hide_function_key;
+        let old = *key;
+        setting_row(
+            ui,
+            pal,
+            highlight,
+            "hide_function_key",
+            "Hold to hide",
+            Some("Release to bring Skar back"),
+            |ui| {
+                let label = |n| {
+                    if (1..=12).contains(&n) {
+                        format!("F{n}")
+                    } else {
+                        "Off".to_owned()
+                    }
+                };
+                egui::ComboBox::from_id_salt("hide_key")
+                    .selected_text(label(*key))
+                    .width(76.0)
+                    .show_ui(ui, |ui| {
+                        for n in 0..=12 {
+                            ui.selectable_value(key, n, label(n));
+                        }
+                    });
+            },
+        );
+        if old != *key {
+            st.config.save();
+        }
+        if toggle_row(
+            ui,
+            pal,
+            highlight,
+            "browser_auto_hide",
+            &mut st.config.browser_auto_hide,
+            "Hide over maximized browsers",
+            Some("Hover directly over the slim bar to open"),
+        ) {
+            st.config.save();
+        }
+        if st.config.browser_auto_hide {
+            let cfg = &mut st.config;
+            let mut changed = false;
+            setting_row(
+                ui,
+                pal,
+                highlight,
+                "browser_bar_length",
+                "Bar length",
+                None,
+                |ui| {
+                    ui.spacing_mut().slider_width = 140.0;
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut cfg.browser_bar_length, access::LENGTH)
+                                .fixed_decimals(0)
+                                .suffix(" px"),
+                        )
+                        .changed();
+                },
+            );
+            let accent =
+                ThemePalette::from_config(cfg.theme, cfg.pastel_palette, &cfg.custom_theme).accent;
+            let mut rgb = cfg
+                .browser_bar_color
+                .unwrap_or([accent.r(), accent.g(), accent.b()]);
+            setting_row(
+                ui,
+                pal,
+                highlight,
+                "browser_bar_color",
+                "Bar color",
+                None,
+                |ui| {
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        cfg.browser_bar_color = Some(rgb);
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(cfg.browser_bar_color.is_none(), "Theme accent")
+                        .clicked()
+                    {
+                        cfg.browser_bar_color = None;
+                        changed = true;
+                    }
+                },
+            );
+            setting_row(
+                ui,
+                pal,
+                highlight,
+                "browser_hover_seconds",
+                "Reveal delay",
+                None,
+                |ui| {
+                    ui.spacing_mut().slider_width = 140.0;
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut cfg.browser_hover_seconds, access::DELAY)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" s"),
+                        )
+                        .changed();
+                },
+            );
+            let (preview, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+            let color = cfg
+                .browser_bar_color
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or(accent);
+            access::paint_bar(
+                ui.painter(),
+                preview.center(),
+                cfg.browser_bar_length.min(preview.width()),
+                color,
+            );
+            if changed {
+                cfg.save();
+            }
+        }
+    });
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "reduce_motion",
+        &mut st.config.reduce_motion,
+        "Reduce motion",
+        Some("Skip HUD expand, tab, and status transitions"),
+    ) {
+        st.config.save();
+    }
+    if toggle_row(
+        ui,
+        pal,
+        highlight,
+        "osd_enabled",
+        &mut st.config.osd_enabled,
+        "Volume & brightness OSD",
+        Some("Show a brief indicator in the notch when volume or brightness changes"),
+    ) {
+        st.config.save();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        ui.add_space(6.0);
+        subsection_header(ui, pal, "Feedback");
+        let sound_changed = toggle_row(
+            ui,
+            pal,
+            highlight,
+            "interface_sounds",
+            &mut st.config.interface_sounds,
+            "Interface sounds",
+            Some("Play a short sound for toolbar actions"),
+        );
+        let haptics_changed = toggle_row(
+            ui,
+            pal,
+            highlight,
+            "controller_haptics",
+            &mut st.config.controller_haptics,
+            "Controller vibration",
+            Some("Pulse the first connected game controller on toolbar actions"),
+        );
+        if sound_changed || haptics_changed {
+            st.config.save();
+        }
+    }
+
+    ui.add_space(6.0);
+    subsection_header(ui, pal, "System Integration");
+
+    let mut desired_autostart = st.config.autostart_enabled;
+    let mut autostart_toggled = false;
+    setting_row(
+        ui,
+        pal,
+        highlight,
+        "autostart",
+        "Launch on login",
+        Some("Start with your system"),
+        |ui| {
+            autostart_toggled =
+                widgets::ios_switch(ui, &mut desired_autostart, &pal.theme_palette()).changed();
+        },
+    );
+    if autostart_toggled {
+        match platform::set_autostart(desired_autostart) {
+            Ok(msg) => {
+                st.config.autostart_enabled = desired_autostart;
+                st.config.save();
+                st.set_status(msg);
+            }
+            Err(err) => st.set_status(err),
+        }
+    }
+
+    let mut install_shortcut = false;
+    setting_row(
+        ui,
+        pal,
+        highlight,
+        "shortcut_install",
+        SHORTCUT_LABEL,
+        Some("Add a launcher entry"),
+        |ui| {
+            install_shortcut = widgets::pill_button(
+                ui,
+                "Install",
+                pal.text_primary,
+                pal.canvas_bg,
+                &pal.theme_palette(),
+            )
+            .clicked();
+        },
+    );
+    if install_shortcut {
+        match platform::install_app_menu_shortcut() {
+            Ok(msg) => st.set_status(msg),
+            Err(err) => st.set_status(err),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use crate::config::SwitchStyle::*;
+        ui.add_space(6.0);
+        subsection_header(ui, pal, "Experimental");
+        let style = &mut st.config.alt_tab;
+        let old = *style;
+        setting_row_tagged(
+            ui,
+            pal,
+            highlight,
+            "alt_tab",
+            "Alt+Tab switcher",
+            Some("(WIP)"),
+            Some("Choose a style to enable Skar’s switcher."),
+            |ui| {
+                let label = |s| match s {
+                    Windows if cfg!(windows) => "Windows default",
+                    Windows => "System default",
+                    Ring => "Ring",
+                    Fan => "Fan",
+                    Flip3D => "Flip 3D",
+                };
+                egui::ComboBox::from_id_salt("alt_tab_style")
+                    .selected_text(label(*style))
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for s in [Windows, Ring, Fan, Flip3D] {
+                            ui.selectable_value(style, s, label(s));
+                        }
+                    });
+            },
+        );
+        if old != *style {
+            st.config.save();
+        }
+        #[cfg(target_os = "linux")]
+        if st.config.alt_tab != Windows && crate::hud::switcher_shortcut_busy() {
+            ui.colored_label(
+                pal.theme_palette().warning,
+                "Alt+Tab is used by your window manager. Remove its Alt+Tab shortcut in your desktop's keyboard settings and Skar takes over automatically.",
+            );
+        }
+    }
+}
+
+fn draw_wayland_banner(ui: &mut Ui, pal: &SettingsPalette, dismissed: &mut bool) {
+    let warn = pal.theme_palette().warning;
+    Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(
+            warn.r(),
+            warn.g(),
+            warn.b(),
+            20,
+        ))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(warn.r(), warn.g(), warn.b(), 72),
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), Icon::AlertCircle, icon_rect.center(), 14.0, warn);
+
+                let text_w = (ui.available_width() - 24.0).max(120.0);
+                ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Wayland session: global shortcuts, window switching, screen search and Always-on-top need an X11 session. Choose an X11/Xorg session at login for full support.",
+                            )
+                            .size(11.5)
+                            .color(pal.text_primary),
+                        )
+                        .wrap(),
+                    );
+                });
+
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if mini_icon_button(ui, Icon::Close, 16.0, pal.text_secondary)
+                        .on_hover_text("Dismiss")
+                        .clicked()
+                    {
+                        *dismissed = true;
+                    }
+                });
+            });
+        });
+}

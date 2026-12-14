@@ -71,7 +71,12 @@ pub fn start() {
     let _ = std::thread::Builder::new()
         .name("browser-playback".into())
         .spawn(|| {
-            let Ok(listener) = TcpListener::bind("127.0.0.1:47630") else {
+            // 47630 belongs to the agents hook bridge; playback has its own port.
+            let Ok(listener) = TcpListener::bind("127.0.0.1:47631") else {
+                super::queue_notice(
+                    "Playback Bridge unavailable",
+                    "Port 47631 is in use by another app.",
+                );
                 return;
             };
             for mut stream in listener.incoming().flatten() {

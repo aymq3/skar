@@ -2,8 +2,8 @@
 
 use crate::config::{HudShape, ThemeKind};
 use crate::platform::{
-    BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, NotificationEntry,
-    PlatformEvent, PlaybackStatus, SystemAction, TimelineAnchor,
+    BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, MonitorInfo,
+    NotificationEntry, PlatformEvent, PlaybackStatus, SystemAction, TimelineAnchor,
 };
 use chrono::Local;
 use std::collections::HashSet;
@@ -28,16 +28,17 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMSBT_NONE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC,
-    DeleteObject, GdiFlush, GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, ROP_CODE, SRCCOPY,
+    DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, MonitorFromPoint,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, ROP_CODE, SRCCOPY,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -83,6 +84,7 @@ const CMD_CYCLE_THEME: usize = 1003;
 const CMD_TOGGLE_MIC: usize = 1004;
 const CMD_OPEN_SETTINGS: usize = 1005;
 const CMD_QUIT: usize = 1006;
+const CMD_CAPTURE_SCREEN: usize = 1007;
 
 static TRAY_TX: OnceLock<Sender<PlatformEvent>> = OnceLock::new();
 
@@ -167,6 +169,60 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
             None
         }
     }
+}
+
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    const MONITORINFOF_PRIMARY: u32 = 1;
+
+    unsafe extern "system" fn collect_monitor(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _rect: *mut RECT,
+        state: LPARAM,
+    ) -> BOOL {
+        let monitors = &mut *(state.0 as *mut Vec<MonitorInfo>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            let rect = info.monitorInfo.rcMonitor;
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let name = String::from_utf16_lossy(&info.szDevice[..len]);
+            let primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            monitors.push(MonitorInfo {
+                name,
+                geometry: MonitorGeometry {
+                    x: rect.left,
+                    y: rect.top,
+                    width: rect.right - rect.left,
+                    height: rect.bottom - rect.top,
+                },
+                primary,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut monitors = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(collect_monitor),
+            LPARAM((&mut monitors as *mut Vec<MonitorInfo>) as isize),
+        );
+    }
+    if monitors.is_empty() {
+        monitors.push(MonitorInfo {
+            name: "Primary".to_owned(),
+            geometry: get_primary_monitor(),
+            primary: true,
+        });
+    }
+    monitors
 }
 
 pub fn get_primary_monitor() -> MonitorGeometry {
@@ -425,6 +481,7 @@ fn run_hotkey_thread(tx: Sender<PlatformEvent>) {
         )
         .is_err()
         {
+            super::mic_shortcut_unavailable(&tx);
             return;
         }
         let mut msg = MSG::default();
@@ -449,6 +506,13 @@ unsafe extern "system" fn tray_wnd_proc(
             crate::commands::desktop::trigger();
             LRESULT(0)
         }
+        crate::commands::desktop::REBIND_CAPTURE => {
+            crate::commands::desktop::register_capture(hwnd, wparam.0)
+        }
+        WM_HOTKEY if wparam.0 == crate::commands::desktop::HOTKEY_CAPTURE => {
+            crate::commands::desktop::trigger_capture();
+            LRESULT(0)
+        }
         WM_TRAYICON => {
             let ev = lparam.0 as u32;
             if ev == WM_LBUTTONUP {
@@ -462,6 +526,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         (CMD_TOGGLE_SHAPE, "Switch Notch / Floating Island"),
                         (CMD_CYCLE_THEME, "Cycle Theme"),
                         (CMD_TOGGLE_MIC, "Toggle Mic Mute (Ctrl+Alt+M)"),
+                        (CMD_CAPTURE_SCREEN, "Capture screen"),
                         (CMD_OPEN_SETTINGS, "Settings..."),
                     ];
                     for (id, label) in items {
@@ -515,6 +580,9 @@ unsafe fn handle_tray_command(cmd_id: usize) {
             }
             CMD_TOGGLE_MIC => {
                 let _ = tx.send(PlatformEvent::TrayToggleMicMute);
+            }
+            CMD_CAPTURE_SCREEN => {
+                let _ = tx.send(PlatformEvent::TrayCaptureScreen);
             }
             CMD_OPEN_SETTINGS => {
                 let _ = tx.send(PlatformEvent::TrayOpenSettings);
@@ -630,9 +698,11 @@ fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
         if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
             if let Ok(list) = op.get() {
                 let count = list.Size().unwrap_or(0);
+                let mut current_ids = HashSet::with_capacity(count as usize);
                 for i in 0..count {
                     if let Ok(n) = list.GetAt(i) {
                         let id = n.Id().unwrap_or(0);
+                        current_ids.insert(id);
                         if seen.insert(id) && initialized {
                             let app_name = n
                                 .AppInfo()
@@ -680,12 +750,14 @@ fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
                                         body,
                                         timestamp: Local::now(),
                                         is_urgent: false,
+                                        ..Default::default()
                                     },
                                 ));
                             }
                         }
                     }
                 }
+                seen = current_ids;
                 initialized = true;
             }
         }
@@ -784,6 +856,7 @@ fn read_smtc_session_info(
         timeline_anchor,
         duration_secs,
         art_url: None,
+        desktop_entry: None,
     }
 }
 

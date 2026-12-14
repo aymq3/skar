@@ -1,12 +1,14 @@
 pub mod agents;
 pub mod art;
+#[cfg(target_os = "linux")]
+pub mod browser_tabs;
 mod browser_playback;
 pub mod clipboard;
 pub mod downloads;
 pub mod focus;
 pub mod lyrics;
 pub mod perf;
-pub mod song_identification;
+pub mod system_controls;
 pub mod weather;
 pub mod wifi_share;
 
@@ -14,9 +16,17 @@ use crate::config::{HudShape, ThemeKind};
 use crate::platform::{self, PlatformEvent};
 use crate::state::AppStateHandle;
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+static PENDING_NOTICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub(crate) fn queue_notice(title: impl Into<String>, body: impl Into<String>) {
+    if let Ok(mut q) = PENDING_NOTICES.lock() {
+        q.push((title.into(), body.into()));
+    }
+}
 
 /// Builds a `ureq::Agent` with `native-tls` explicitly attached (required in `ureq` 2.x
 /// when `default-features = false` so HTTPS works for Weather, Lyrics, and Album Art!).
@@ -28,6 +38,48 @@ pub fn https_agent(timeout_secs: u64) -> ureq::Agent {
         b = b.tls_connector(Arc::new(tls));
     }
     b.build()
+}
+
+/// Reads one small HTTP/1.1 request (head and `Content-Length` body) from a local
+/// bridge connection. A single `read` can return the head before the body arrives.
+pub(crate) fn read_http_request(stream: &mut impl std::io::Read, max: usize) -> Option<(String, String)> {
+    let mut data = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        if data.len() >= max {
+            return None;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            if data.is_empty() {
+                return None;
+            }
+            break data.len();
+        }
+        data.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+    let length = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(max);
+    let body_start = (head_end + 4).min(data.len());
+    let mut body = data[body_start..].to_vec();
+    while body.len() < length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(length);
+    Some((head, String::from_utf8_lossy(&body).into_owned()))
 }
 
 pub fn start_all(state: AppStateHandle) {
@@ -44,24 +96,30 @@ pub fn start_all(state: AppStateHandle) {
                     PlatformEvent::GlobalMicMuteTriggered | PlatformEvent::TrayToggleMicMute => {
                         let new_muted = platform::toggle_mic_mute();
                         if let Ok(mut st) = ev_state.lock() {
-                            let muted = match new_muted {
-                                Some(m) => {
+                            match new_muted {
+                                Some(muted) => {
                                     st.mic_call.mic_available = true;
-                                    m
+                                    st.mic_call.mic_muted = muted;
+                                    st.push_notification(
+                                        "Microphone",
+                                        if muted { "Mic Muted" } else { "Mic Live" },
+                                        "Ctrl+Alt+M or the tray menu",
+                                        false,
+                                        false,
+                                    );
                                 }
-                                None => !st.mic_call.mic_muted,
-                            };
-                            st.mic_call.mic_muted = muted;
-                            st.push_notification(
-                                "Microphone",
-                                if muted { "Mic Muted" } else { "Mic Live" },
-                                "Global shortcut Ctrl+Alt+M",
-                                false,
-                                false,
-                            );
+                                // Leave the state alone instead of pretending it toggled.
+                                None => st.push_notification(
+                                    "Microphone",
+                                    "No microphone found",
+                                    "Connect a microphone, then try again.",
+                                    false,
+                                    false,
+                                ),
+                            }
                         }
                     }
-                    PlatformEvent::NotificationReceived(entry) => {
+                    PlatformEvent::NotificationReceived(mut entry) => {
                         if let Ok(mut st) = ev_state.lock() {
                             agents::notify_from_os_notification(
                                 &mut st,
@@ -69,13 +127,9 @@ pub fn start_all(state: AppStateHandle) {
                                 &entry.title,
                                 &entry.body,
                             );
-                            st.push_notification(
-                                entry.app_name,
-                                entry.title,
-                                entry.body,
-                                entry.is_urgent,
-                                false,
-                            );
+                            // Keep icons, desktop entry and replace key; ids come from state's counter.
+                            entry.id = 0;
+                            st.push_notification_entry(entry, false);
                         }
                     }
                     PlatformEvent::TrayToggleHud => {
@@ -104,6 +158,11 @@ pub fn start_all(state: AppStateHandle) {
                             st.config.save();
                         }
                     }
+                    PlatformEvent::TrayCaptureScreen => {
+                        if let Ok(mut st) = ev_state.lock() {
+                            st.capture_requested = true;
+                        }
+                    }
                     PlatformEvent::TrayOpenSettings => {
                         if let Ok(mut st) = ev_state.lock() {
                             st.settings_open_requested = true;
@@ -120,6 +179,8 @@ pub fn start_all(state: AppStateHandle) {
         .ok();
 
     browser_playback::start();
+    #[cfg(target_os = "linux")]
+    browser_tabs::start();
 
     // Media & Mic poller
     let media_state = state.clone();
@@ -131,37 +192,87 @@ pub fn start_all(state: AppStateHandle) {
             let mut last_raw_pos: f64 = -1.0;
             let mut art_retry_count: u8 = 0;
             let mut art_retry_ticks: u8 = 0;
-            let mut tick = 0u64;
+            let mut mic_none_streak: u8 = 0;
+            let mut last_mic_check: Option<std::time::Instant> = None;
+            let mut last_battery_check: Option<std::time::Instant> = None;
+            let mut last_filter: Vec<String> = media_state
+                .lock()
+                .map(|st| st.config.media_player_filter.clone())
+                .unwrap_or_default();
+            if !last_filter.is_empty() {
+                platform::set_media_filter(last_filter.clone());
+            }
             loop {
                 let mut info = platform::query_media_info();
                 browser_playback::apply_if_fresh(&mut info);
                 let sampled_at = std::time::Instant::now();
                 let raw_pos = info.position_secs;
 
-                let mic_opt = if tick.is_multiple_of(4) {
+                let mic_queried = last_mic_check
+                    .map(|t| sampled_at.duration_since(t) >= Duration::from_secs(4))
+                    .unwrap_or(true);
+                let mic_opt = if mic_queried {
+                    last_mic_check = Some(sampled_at);
                     platform::get_mic_muted()
                 } else {
                     None
                 };
-                let battery_opt = if tick.is_multiple_of(20) {
+                let battery_opt = if last_battery_check
+                    .map(|t| sampled_at.duration_since(t) >= Duration::from_secs(20))
+                    .unwrap_or(true)
+                {
+                    last_battery_check = Some(sampled_at);
                     Some(platform::query_battery_info())
                 } else {
                     None
                 };
-                tick = tick.wrapping_add(1);
+
+                let pending_notices: Vec<(String, String)> = PENDING_NOTICES
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
 
                 // Commit st.media FIRST so fast local album-art/lyrics threads never race st.media.track_key()!
                 let mut art_missing = false;
                 let mut want_lyrics = true;
+                let mut updated_filter: Option<Vec<String>> = None;
                 if let Ok(mut st) = media_state.lock() {
+                    if st.config.media_player_filter != last_filter {
+                        let next_filter = st.config.media_player_filter.clone();
+                        last_filter = next_filter.clone();
+                        updated_filter = Some(next_filter);
+                    }
+                    let player_trimmed = info.player_name.trim();
+                    if !player_trimmed.is_empty()
+                        && !st
+                            .seen_players
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(player_trimmed))
+                    {
+                        st.seen_players.push(player_trimmed.to_string());
+                    }
+                    for (title, body) in pending_notices {
+                        st.push_notification("Skar", title, body, false, false);
+                    }
                     if st.apply_media_sample(info.clone(), sampled_at, last_raw_pos) {
                         last_raw_pos = raw_pos;
                     } else {
                         info = st.media.clone();
                     }
-                    if let Some(m) = mic_opt {
-                        st.mic_call.mic_muted = m;
-                        st.mic_call.mic_available = true;
+                    if mic_queried {
+                        match mic_opt {
+                            Some(m) => {
+                                mic_none_streak = 0;
+                                st.mic_call.mic_muted = m;
+                                st.mic_call.mic_available = true;
+                            }
+                            None => {
+                                mic_none_streak = mic_none_streak.saturating_add(1);
+                                if mic_none_streak >= 2 {
+                                    st.mic_call.mic_available = false;
+                                }
+                            }
+                        }
                     }
                     if let Some(bat) = battery_opt {
                         st.battery = bat;
@@ -177,6 +288,9 @@ pub fn start_all(state: AppStateHandle) {
                     }
                     art_missing = st.album_art.rgba.is_none();
                     want_lyrics = st.config.show_lyrics;
+                }
+                if let Some(filter) = updated_filter {
+                    platform::set_media_filter(filter);
                 }
 
                 let track_key = info.track_key();
@@ -222,6 +336,7 @@ pub fn start_all(state: AppStateHandle) {
                         info.artist.clone(),
                         info.album.clone(),
                         info.player_name.clone(),
+                        info.desktop_entry.clone(),
                     );
                 } else if !info.has_track() {
                     last_art_url = None;
@@ -229,7 +344,7 @@ pub fn start_all(state: AppStateHandle) {
                     art_retry_ticks = 0;
                 }
 
-                thread::sleep(Duration::from_millis(1000));
+                platform::wait_for_media_change(Duration::from_millis(1000));
             }
         })
         .ok();
@@ -239,5 +354,32 @@ pub fn start_all(state: AppStateHandle) {
     agents::spawn_agents_service(state.clone());
     perf::spawn_perf_service(state.clone());
     weather::spawn_weather_service(state.clone());
+    system_controls::spawn_system_controls_service(state.clone());
     focus::spawn_focus_service(state);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_split_http_request() {
+        struct Parts(Vec<&'static [u8]>);
+        impl std::io::Read for Parts {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let part = self.0.remove(0);
+                buf[..part.len()].copy_from_slice(part);
+                Ok(part.len())
+            }
+        }
+        let mut stream = Parts(vec![
+            b"POST /x HTTP/1.1\r\nContent-Length: 7\r\n\r\n",
+            b"{\"a\"",
+            b":1}",
+        ]);
+        let (head, body) = super::read_http_request(&mut stream, 4096).unwrap();
+        assert!(head.starts_with("POST /x"));
+        assert_eq!(body, "{\"a\":1}");
+    }
 }

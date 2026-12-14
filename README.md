@@ -37,17 +37,38 @@ Choose a package from the [latest release](https://github.com/aymq3/skar/release
 
 1. **Hover over the top center of your primary display** to expand Skar. Use the pin to keep it open.
 2. **Open Settings** with the sliders icon. Pick a theme, switch between a notch and a floating island, and hide tabs you don’t use.
-3. **Open the command palette** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> on Windows or the magnifier in the Launcher tab on either platform.
+3. **Open the command palette** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> or the magnifier in the Launcher tab. You can pick a different shortcut in **Settings → Command Palette**.
 
 Updating an existing installation? Quit Skar from the tray before replacing the executable. Your preferences live outside the installation folder.
 
-### Custom Alt+Tab on Windows (WIP)
+### Windows and Linux at a glance
 
-The custom switcher is **off by default**. To try it, open **Settings → Behavior → Alt+Tab (WIP)** and choose **Ring**, **Fan**, or **Flip 3D**. Select **Windows default** to turn it off again.
+Skar works the same way on both platforms. Everything in this README is available on Windows and Linux:
+- The HUD, widgets, themes, file shelf, QR Share, clipboard, downloads, notifications and agents.
+- Interface sounds, controller vibration and the custom Alt+Tab switcher.
+- The command palette, including the global shortcut, window and browser-tab switching, virtual desktops, speaker volume, dictation, the extra emoji picker and optional paste.
+
+Some features use different tools on each platform:
+
+| Feature | Windows | Linux |
+| --- | --- | --- |
+| Dictation | Windows voice typing | [nerd-dictation](https://github.com/ideasman42/nerd-dictation) with a VOSK model |
+| More emoji and symbols | Windows emoji panel | Emote, GNOME Characters, IBus emoji, rofimoji, Smile, KCharSelect, or gucharmap |
+| Controller vibration | XInput controllers | Any gamepad with force-feedback rumble |
+| Browser tabs | Windows accessibility, no extension needed | The [Skar Tab Bridge](#browser-tabs-on-linux) extension |
+| Custom Alt+Tab (WIP) | Replaces the Windows switcher | Your window manager must release Alt+Tab first |
+
+On Linux, shortcuts, window switching and screen search need an **X11 (Xorg)** session. If your desktop uses Wayland and these features don't work, choose an X11 or Xorg session on your login screen.
+
+### Custom Alt+Tab (WIP)
+
+The custom switcher is **off by default**. To try it, open **Settings → Behavior → Alt+Tab (WIP)** and choose **Ring**, **Fan**, or **Flip 3D**. Select **Windows default** (**System default** on Linux) to turn it off again.
+
+On Linux, your desktop usually owns Alt+Tab. If it does, Settings shows a warning under the style picker. Remove the Alt+Tab and Shift+Alt+Tab shortcuts in your desktop's keyboard settings and Skar takes over within a few seconds; on XFCE they are under **Window Manager → Keyboard**. Add them back to return to your desktop's switcher.
 
 Tap **Alt+Tab** to switch quickly. Hold **Alt** to browse previews, press **Tab** or **Shift+Tab** to cycle, then release **Alt** to switch. You can also use the arrow keys, click a card, or press **Esc** to cancel. **Reduce motion** skips the transitions.
 
-Skar takes temporary window snapshots when you switch. Minimized windows and unavailable previews show their titles. **Ctrl+Alt+Tab** with left Alt also uses Skar so the Windows switcher doesn't stay open.
+Skar takes temporary window snapshots when you switch. Minimized windows and unavailable previews show their titles. On Windows, **Ctrl+Alt+Tab** with left Alt also uses Skar so the Windows switcher doesn't stay open.
 
 ### Reaching tabs under the notch
 
@@ -70,14 +91,14 @@ Start typing to search, or choose a category to browse. Use <kbd>↑</kbd> and <
 | `Files` | Filter by file type. Use **Ctrl+Space** to preview text or images and **Ctrl+O** to open the containing folder. |
 | `Clipboard` | Search saved clips without showing their contents in the main search results. |
 | `Snippets` | Expand saved text with `{date}`, `{time}`, and `{query}` placeholders. |
-| `volume 35` | Set Windows speaker volume to 35%. |
-| `Windows` | Find an open window on the current Windows desktop and switch to it. |
+| `volume 35` | Set speaker volume to 35%. |
+| `Windows` | Find an open window on the current virtual desktop and switch to it. |
 
 Use **Ctrl+P** to pin a result or **Ctrl+E** to give it custom search keywords. Open **Settings → Command Palette** to change the shortcut, result density, folder depth, clipboard retention, and enabled sources.
 
-Browser-tab switching, local AI chat, and script commands are **off by default**. Tab switching depends on Windows accessibility support. Chat requires a running Ollama server and an installed model. Scripts run with your user privileges, so only enable scripts you trust.
+Browser-tab switching, local AI chat, and script commands are **off by default**. On Windows, tab switching uses Windows accessibility support. On Linux it needs the [Skar Tab Bridge](#browser-tabs-on-linux) extension. Chat requires a running Ollama server and an installed model. Scripts run with your user privileges, so only enable scripts you trust.
 
-See the [command guide](COMMANDS.md) for quicklinks, emoji, font browsing, Windows dictation, virtual desktops, scripts, and the `skar dmenu` line picker.
+See the [command guide](COMMANDS.md) for quicklinks, emoji, font browsing, dictation, virtual desktops, scripts, and the `skar dmenu` line picker.
 
 ## Inside the HUD
 
@@ -85,21 +106,22 @@ Open **Settings → Widgets & Reminders** to choose and arrange your cards. The 
 
 ![Nord dashboard with CPU and GPU graphs, a running focus timer, Lisbon weather and a to-do list](https://raw.githubusercontent.com/aymq3/skar/main/assets/screenshots/widgets.png)
 
-Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnight, Nord, Sakura, Pastel, or Custom. Under **Behavior**, adjust hover expansion and reduced motion.
+Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnight, Nord, Sakura, Pastel, or Custom. Under **Behavior**, adjust hover expansion, reduced motion, and interface sounds.
 
 <details>
 <summary><strong>Explore all HUD tools and shortcuts</strong></summary>
 
 | Feature | What you can do |
 | --- | --- |
-| Media | Control playback, follow synced lyrics, and see album art. On Windows, identify a track from player metadata or opt into AudD recognition. |
+| Media | Control playback, follow synced lyrics, and see album art. |
+| Controls | Adjust volume and brightness, switch audio outputs, toggle Wi-Fi, Bluetooth, Do Not Disturb, mic mute, keep awake, screen off, and dark mode, and view connected Bluetooth device batteries. |
 | File shelf | Drop files onto the collapsed HUD. Start QR Share to transfer files between your computer and phone over a local network. |
-| Screen search | Select part of a display, save a PNG, extract text, decode a QR code, translate text, or search by image. |
+| Screen search | Press **Print Screen** (configurable in **Settings → Behavior**) or open from the HUD/tray to select part of a display, annotate (pen, arrow, rectangle, text), copy (**Ctrl+C** / **Enter**), save (**Ctrl+S**), extract text, decode a QR code, translate text, or search by image. |
 | Widgets | Arrange clocks, weather, system stats, ping, battery, focus and call timers, a calculator, a photo, or a to-do list. |
 | Clipboard | Filter text, links, images, and file lists. Pin items to retain them across restarts. |
 | Downloads | Track files in Downloads. Add the optional browser bridge for transfer totals and pause, resume, and cancel controls. |
 | Notifications and agents | Review desktop alerts, enable Do Not Disturb, and see which coding tasks need attention. |
-| Microphone | Toggle mute with **Ctrl+Alt+M** on Windows or supported Linux X11 sessions. |
+| Microphone | Toggle mute with **Ctrl+Alt+M**, the HUD's mic button, or the tray menu. If another app already uses Ctrl+Alt+M (XFCE uses it for Find Cursor), Skar tells you in Notifications. |
 
 You can also set the ping target, focus intervals, and repeating reminders in **Widgets & Reminders**.
 
@@ -109,18 +131,36 @@ You can also set the ping target, focus intervals, and repeating reminders in **
 
 ### Browser playback setup
 
-If the Windows media session reports a missing duration or a stuck timer, install the optional **Playback Bridge**. It passes matching track metadata and timing to Skar on the same computer.
+If your player reports a missing duration or a stuck timer, install the optional **Playback Bridge**. It passes matching track metadata and timing to Skar on the same computer. If you loaded an older copy, reload it once so it uses its new local port.
 
 - **Chrome or Edge** — Open `chrome://extensions` or `edge://extensions`, enable Developer mode, choose **Load unpacked**, and select `browser-extension/playback/`.
 - **Firefox** — Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `browser-extension/playback/manifest.json`. Firefox removes temporary add-ons when it restarts.
 
 Reload the player tab. Supported sites include YouTube, YouTube Music, Spotify Web, Apple Music Web, and SoundCloud when they expose the required player metadata.
 
-The separate **Downloads Bridge** lives one level up in `browser-extension/` and requests permission to manage downloads. Both extensions are included in the ZIP and tarball. In a source checkout, look under [assets/browser-extension](https://github.com/aymq3/skar/tree/main/assets/browser-extension).
+### Browser tabs on Linux
+
+To list and switch browser tabs from the palette on Linux, load the **Skar Tab Bridge** from `browser-extension/tabs/` the same way. It asks to read your tabs and talks only to Skar on this computer. Then enable **Browser tabs** in **Settings → Command Palette** and open that category.
+
+The separate **Downloads Bridge** lives one level up in `browser-extension/` and requests permission to manage downloads. All three extensions are included in the ZIP and tarball. In a source checkout, look under [assets/browser-extension](https://github.com/aymq3/skar/tree/main/assets/browser-extension).
 
 ### Linux desktop support
 
-Linux integrations depend on the desktop session. Media uses MPRIS, microphone control uses PipeWire or PulseAudio, and some shortcuts need X11. Screen search requires a composited X11 desktop. Depending on your setup, install `playerctl`, `wpctl` or `pactl`, `xclip`, `xdotool`, `wmctrl`, and Tesseract for OCR.
+Linux integrations depend on the desktop session. Media uses MPRIS, audio uses PipeWire or PulseAudio, and global shortcuts, window switching, and paste need X11. Screen search requires a composited X11 desktop. Depending on your setup, install:
+
+| Package or tool | Used for |
+| --- | --- |
+| `playerctl` | Media controls |
+| `wpctl` (PipeWire) or `pactl` (PulseAudio) | Speaker volume and microphone mute |
+| `pw-play`, `paplay`, or `aplay` | Interface sounds |
+| `xclip` | Copied files in the clipboard history |
+| `xdotool` | **Paste into previous app**, dictation typing, and the App Menu action |
+| `nerd-dictation` | Dictation in the command palette |
+| GNOME Characters or Emote (package or Flatpak) | **More emoji and symbols** |
+| `wmctrl` | **Always on top** and Show Desktop |
+| Tesseract | Reading text from screenshots (OCR) in screen search |
+
+On Debian or Ubuntu: `sudo apt install playerctl pulseaudio-utils xclip xdotool wmctrl tesseract-ocr`.
 
 ## Data and privacy
 
@@ -133,7 +173,6 @@ Linux integrations depend on the desktop session. Media uses MPRIS, microphone c
 - QR Share uses a token-protected local HTTP link. Share it only on a trusted network and stop sharing when finished.
 - Lyrics use LRCLIB. Weather uses Open-Meteo with a custom city or IP-based location. The ping widget contacts its configured target while visible.
 - OCR runs locally. **Search with Google** sends the selected image to Google Lens. **Translate** opens the recognized text in Google Translate.
-- **Listen with AudD** sends up to 10 seconds of playback for recognition. Supply an [AudD token](https://docs.audd.io/) for the session or set `AUDD_API_TOKEN` before starting Skar.
 
 ## Build from source
 

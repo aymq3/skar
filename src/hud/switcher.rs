@@ -1,4 +1,6 @@
-//! Windows Alt+Tab. Keep the input hook independent of rendering and preview capture.
+//! Alt+Tab for Windows and Linux (X11). Keep the input hook independent of rendering
+//! and preview capture. Windows uses a low-level keyboard hook; Linux grabs Alt+Tab on
+//! the root window and the whole keyboard while Alt is held.
 mod preview;
 mod scene;
 
@@ -15,6 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::*,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -37,7 +40,7 @@ fn send(event: Event) -> bool {
     let Some(worker) = WAKE.get() else {
         return false;
     };
-    EVENTS.lock().unwrap().push_back(event);
+    EVENTS.lock().unwrap_or_else(|p| p.into_inner()).push_back(event);
     worker.unpark();
     true
 }
@@ -50,10 +53,173 @@ fn repaint_target() -> ViewportId {
     }
 }
 
+#[cfg(windows)]
 fn down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
+#[cfg(windows)]
+fn alt_held() -> bool {
+    down(VK_MENU)
+}
+
+#[cfg(target_os = "linux")]
+fn alt_held() -> bool {
+    desktop::alt_down()
+}
+
+#[cfg(target_os = "linux")]
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(super) fn shortcut_busy() -> bool {
+    BUSY.load(Ordering::Acquire)
+}
+
+/// Linux input: grab Alt+Tab and Alt+Shift+Tab on the root window while enabled. Once a
+/// gesture starts, grab the keyboard so Tab, arrows, Esc, Enter and the Alt release
+/// reach Skar instead of the focused app, mirroring the Windows hook.
+#[cfg(target_os = "linux")]
+fn linux_input() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
+    use x11rb::protocol::Event as X;
+    const TAB: u32 = 0xff09;
+    const ISO_LEFT_TAB: u32 = 0xfe20;
+    const ESCAPE: u32 = 0xff1b;
+    const RETURN: u32 = 0xff0d;
+    const LEFT: u32 = 0xff51;
+    const UP: u32 = 0xff52;
+    const RIGHT: u32 = 0xff53;
+    const DOWN: u32 = 0xff54;
+    const ALT_L: u32 = 0xffe9;
+    const ALT_R: u32 = 0xffea;
+    let Ok((conn, screen)) = x11rb::connect(None) else {
+        return;
+    };
+    let root = conn.setup().roots[screen].root;
+    let code = |sym| desktop::keycode_for(&conn, sym);
+    let (Some(tab), Some(esc), Some(ret)) = (code(TAB), code(ESCAPE), code(RETURN)) else {
+        return;
+    };
+    let left_tab = code(ISO_LEFT_TAB);
+    let back = [code(LEFT), code(UP)];
+    let forward = [code(RIGHT), code(DOWN)];
+    let alts = [code(ALT_L), code(ALT_R)];
+    let combos: Vec<ModMask> = [ModMask::M1, ModMask::M1 | ModMask::SHIFT]
+        .into_iter()
+        .flat_map(|m| [m, m | ModMask::LOCK, m | ModMask::M2, m | ModMask::LOCK | ModMask::M2])
+        .collect();
+    let mut grabbed = false;
+    // During a gesture, grab only the navigation keys (with Alt held). Never grab the
+    // whole keyboard: the Alt release must reach the window manager and apps, or xfwm4
+    // keeps treating Alt as held and ignores the activation that follows.
+    let nav: Vec<u8> = [Some(esc), Some(ret)]
+        .into_iter()
+        .chain(back)
+        .chain(forward)
+        .flatten()
+        .collect();
+    let mut keys = false;
+    loop {
+        let held = HELD.load(Ordering::Acquire);
+        if keys != held {
+            for code in &nav {
+                for m in &combos {
+                    if held {
+                        let _ = conn.grab_key(false, root, *m, *code, GrabMode::ASYNC, GrabMode::ASYNC);
+                    } else {
+                        let _ = conn.ungrab_key(*code, root, *m);
+                    }
+                }
+            }
+            let _ = conn.flush();
+            keys = held;
+        }
+        // The Alt release is not grabbed, so watch the key state instead.
+        if held {
+            let alt_down = conn
+                .query_keymap()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|r| {
+                    alts.iter()
+                        .flatten()
+                        .any(|c| r.keys[*c as usize / 8] & (1 << (c % 8)) != 0)
+                });
+            if !alt_down && HELD.swap(false, Ordering::AcqRel) {
+                send(Event::Finish(true));
+                continue;
+            }
+        }
+        let want = ENABLED.load(Ordering::Acquire);
+        if want != grabbed {
+            if want {
+                let ok = combos.iter().all(|m| {
+                    conn.grab_key(false, root, *m, tab, GrabMode::ASYNC, GrabMode::ASYNC)
+                        .ok()
+                        .is_some_and(|c| c.check().is_ok())
+                });
+                if !ok {
+                    for m in &combos {
+                        let _ = conn.ungrab_key(tab, root, *m);
+                    }
+                }
+                BUSY.store(!ok, Ordering::Release);
+                grabbed = ok;
+                if !ok {
+                    // Retry later in case the user frees the shortcut.
+                    let _ = conn.flush();
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                }
+            } else {
+                for m in &combos {
+                    let _ = conn.ungrab_key(tab, root, *m);
+                }
+                BUSY.store(false, Ordering::Release);
+                grabbed = false;
+            }
+            let _ = conn.flush();
+        }
+        let event = match conn.poll_for_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(15));
+                continue;
+            }
+            Err(_) => return,
+        };
+        let held = HELD.load(Ordering::Acquire);
+        let finish = |accept: bool| {
+            HELD.store(false, Ordering::Release);
+            send(Event::Finish(accept));
+        };
+        match event {
+            X::KeyPress(k) if k.detail == tab || Some(k.detail) == left_tab => {
+                let shift = u16::from(k.state) & u16::from(ModMask::SHIFT) != 0;
+                if !held {
+                    if !ENABLED.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    HELD.store(true, Ordering::Release);
+                }
+                send(Event::Step(if shift { -1 } else { 1 }));
+            }
+            X::KeyPress(k) if held && k.detail == esc => finish(false),
+            X::KeyPress(k) if held && k.detail == ret => finish(true),
+            X::KeyPress(k) if held && back.contains(&Some(k.detail)) => {
+                send(Event::Step(-1));
+            }
+            X::KeyPress(k) if held && forward.contains(&Some(k.detail)) => {
+                send(Event::Step(1));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let data = &*(l.0 as *const KBDLLHOOKSTRUCT);
@@ -145,6 +311,11 @@ impl Switcher {
                     previews: Arc::new(preview::Pool::new()),
                 };
             }
+            #[cfg(target_os = "linux")]
+            let _ = std::thread::Builder::new()
+                .name("skar-switch-input".into())
+                .spawn(linux_input);
+            #[cfg(windows)]
             let _ = std::thread::Builder::new()
                 .name("skar-switch-input".into())
                 .spawn(|| unsafe {
@@ -175,21 +346,26 @@ impl Switcher {
         let now = Instant::now();
         let id = ViewportId::from_hash_of(TITLE);
         let mut changed = false;
-        let events = std::mem::take(&mut *EVENTS.lock().unwrap());
+        let events = std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|p| p.into_inner()));
         for event in events {
             match event {
                 Event::Step(delta) => {
                     changed = true;
                     if let Some(s) = self.active.as_mut() {
-                        let mut s = s.lock().unwrap();
+                        let mut s = s.lock().unwrap_or_else(|p| p.into_inner());
                         s.step(now, delta);
                     } else {
-                        let foreground = unsafe { GetForegroundWindow() }.0 as usize;
+                        #[cfg(windows)]
+                        let foreground = Some(unsafe { GetForegroundWindow() }.0 as usize);
+                        #[cfg(target_os = "linux")]
+                        let foreground = desktop::active_handle();
                         let mut windows = desktop::windows();
                         if windows.is_empty() {
+                            // End the gesture so the Linux input thread releases its grab.
+                            HELD.store(false, Ordering::Release);
                             continue;
                         }
-                        let current = windows.iter().position(|w| w.handle == foreground);
+                        let current = windows.iter().position(|w| Some(w.handle) == foreground);
                         if let Some(i) = current {
                             let front = windows.remove(i);
                             windows.insert(0, front);
@@ -208,7 +384,10 @@ impl Switcher {
                             from: selected as f32,
                             opened: now,
                             moved: now,
+                            #[cfg(windows)]
                             bounds: platform::windows::get_monitor_at_cursor(),
+                            #[cfg(target_os = "linux")]
+                            bounds: platform::get_primary_monitor(),
                             placed: false,
                             frame_times: std::env::var_os("SKAR_SWITCH_TIMING").map(|_| Vec::new()),
                         })));
@@ -218,14 +397,52 @@ impl Switcher {
                     SCREEN_READY.store(false, Ordering::Release);
                     hide();
                     if let Some(s) = self.active.take() {
-                        let s = s.lock().unwrap();
+                        let s = s.lock().unwrap_or_else(|p| p.into_inner());
                         let target = match event {
                             Event::Click(i) => s.windows.get(i),
                             Event::Finish(true) => s.windows.get(s.index()),
                             _ => None,
                         };
                         if let Some(window) = target {
+                            #[cfg(windows)]
                             window.focus();
+                            // When the switcher window closes, xfwm4 refocuses the window
+                            // that was active before it, overriding an earlier activation.
+                            // Activate only once the switcher is gone.
+                            #[cfg(target_os = "linux")]
+                            {
+                                let window = window.clone();
+                                let previous = s.windows.first().map(|w| w.handle);
+                                std::thread::spawn(move || {
+                                    for _ in 0..50 {
+                                        if platform::get_window_outer_pos(TITLE).is_none() {
+                                            break;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
+                                    std::thread::sleep(Duration::from_millis(30));
+                                    let ok = window.focus();
+                                    // xfwm4 occasionally drops an activation; retry while
+                                    // focus is still on the window the gesture began from.
+                                    for _ in 0..4 {
+                                        std::thread::sleep(Duration::from_millis(100));
+                                        let active = desktop::active_handle();
+                                        if active == Some(window.handle) || active != previous {
+                                            break;
+                                        }
+                                        window.focus();
+                                    }
+                                    if std::env::var_os("SKAR_SWITCH_DEBUG").is_some() {
+                                        std::thread::sleep(Duration::from_millis(300));
+                                        eprintln!(
+                                            "Alt+Tab: target {:#x} {:?} sent={ok} active after 300ms={:?}",
+                                            window.handle,
+                                            window.title,
+                                            desktop::active_handle().map(|h| format!("{h:#x}"))
+                                        );
+                                    }
+                                });
+                            }
                         }
                     }
                 }
@@ -241,23 +458,44 @@ impl Switcher {
         // row uncovered so WGL cannot promote this to a full-screen surface
         // and bypass DWM alpha compositing.
         let session = self.active.clone();
+        #[cfg(windows)]
         let b = platform::get_primary_monitor();
+        #[cfg(target_os = "linux")]
+        let b = session
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(|p| p.into_inner()).bounds)
+            .unwrap_or_else(platform::get_primary_monitor);
         let p = ctx.pixels_per_point();
+        // Linux shows the window only while a gesture is active; Windows keeps it hidden
+        // and reveals it with SetWindowPos below.
+        #[cfg(target_os = "linux")]
+        if session.is_none() {
+            return;
+        }
         let builder = ViewportBuilder::default()
             .with_title(TITLE)
             .with_active(false)
             .with_position([b.x as f32 / p, b.y as f32 / p])
-            .with_inner_size([b.width as f32 / p, (b.height - 1) as f32 / p])
-            .with_visible(false)
+            .with_inner_size([b.width.max(1) as f32 / p, (b.height - 1).max(1) as f32 / p])
+            .with_visible(cfg!(target_os = "linux"))
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_transparent(true)
             .with_always_on_top();
+        // A dock window is never given focus by the window manager, so closing it
+        // cannot pull focus back to Skar after the chosen window is activated.
+        #[cfg(target_os = "linux")]
+        let builder = builder.with_window_type(egui::X11WindowType::Dock);
         if let Some(active) = &session {
-            let mut s = active.lock().unwrap();
+            let mut s = active.lock().unwrap_or_else(|p| p.into_inner());
             let index = s.index();
             changed |= self.previews.poll(ctx, &mut s, index);
+            #[cfg(target_os = "linux")]
+            {
+                s.placed = true;
+            }
+            #[cfg(windows)]
             if !s.placed {
                 if let Some(hwnd) = platform::windows::own_window(TITLE) {
                     unsafe {
@@ -310,11 +548,11 @@ impl Switcher {
                 hide();
                 return;
             };
-            let mut s = session.lock().unwrap();
+            let mut s = session.lock().unwrap_or_else(|p| p.into_inner());
             SCREEN_READY.store(true, Ordering::Release);
             let now = Instant::now();
             let finishing = {
-                let mut queue = EVENTS.lock().unwrap();
+                let mut queue = EVENTS.lock().unwrap_or_else(|p| p.into_inner());
                 while let Some(Event::Step(delta)) = queue.front() {
                     s.step(now, *delta);
                     queue.pop_front();
@@ -348,7 +586,9 @@ impl Switcher {
             } else {
                 screen.request_repaint_after(Duration::from_millis(200));
             }
-            if !down(VK_MENU) && HELD.swap(false, Ordering::AcqRel) {
+            // Windows can miss the Alt release in the hook; Linux sees it while grabbed,
+            // but check here too in case the grab was lost.
+            if !alt_held() && HELD.swap(false, Ordering::AcqRel) {
                 send(Event::Finish(true));
             }
         });
@@ -358,6 +598,11 @@ impl Switcher {
     }
 }
 
+/// On Linux the viewport closes when the session ends, so there is nothing to hide.
+#[cfg(target_os = "linux")]
+fn hide() {}
+
+#[cfg(windows)]
 fn hide() {
     if let Some(hwnd) = platform::windows::own_window(TITLE) {
         unsafe {

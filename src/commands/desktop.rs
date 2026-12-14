@@ -15,8 +15,11 @@ use windows::{
 
 pub const REBIND: u32 = WM_USER + 43;
 pub const HOTKEY: usize = 14;
+pub const REBIND_CAPTURE: u32 = WM_USER + 44;
+pub const HOTKEY_CAPTURE: usize = 15;
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 static TOGGLE: AtomicBool = AtomicBool::new(false);
+static CAPTURE_TOGGLE: AtomicBool = AtomicBool::new(false);
 pub fn trigger() {
     TOGGLE.fetch_xor(true, Ordering::AcqRel);
     if let Some(ctx) = CTX.get() {
@@ -27,10 +30,26 @@ pub fn requested() -> bool {
     TOGGLE.swap(false, Ordering::AcqRel)
 }
 
+pub fn trigger_capture() {
+    CAPTURE_TOGGLE.store(true, Ordering::Release);
+    if let Some(ctx) = CTX.get() {
+        ctx.request_repaint();
+    }
+}
+pub fn capture_requested() -> bool {
+    CAPTURE_TOGGLE.swap(false, Ordering::AcqRel)
+}
+
 pub fn bind(ctx: &egui::Context, index: usize) -> Option<bool> {
     CTX.get_or_init(|| ctx.clone());
     let hwnd = own_window("SkarTrayWindowClass")?;
     Some(unsafe { SendMessageW(hwnd, REBIND, WPARAM(index), LPARAM(0)).0 != 0 })
+}
+
+pub fn bind_capture(ctx: &egui::Context, index: usize) -> Option<bool> {
+    CTX.get_or_init(|| ctx.clone());
+    let hwnd = own_window("SkarTrayWindowClass")?;
+    Some(unsafe { SendMessageW(hwnd, REBIND_CAPTURE, WPARAM(index), LPARAM(0)).0 != 0 })
 }
 
 pub fn register(hwnd: HWND, index: usize) -> LRESULT {
@@ -49,14 +68,33 @@ pub fn register(hwnd: HWND, index: usize) -> LRESULT {
     }
 }
 
+pub fn register_capture(hwnd: HWND, index: usize) -> LRESULT {
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, HOTKEY_CAPTURE as i32);
+        let (mods, key) = match index {
+            1 => (HOT_KEY_MODIFIERS(0), VK_SNAPSHOT),
+            2 => (MOD_SHIFT, VK_SNAPSHOT),
+            3 => (MOD_CONTROL | MOD_ALT, VIRTUAL_KEY(0x53)),
+            4 => (MOD_WIN | MOD_SHIFT, VIRTUAL_KEY(0x53)),
+            _ => return LRESULT(1),
+        };
+        LRESULT(
+            RegisterHotKey(hwnd, HOTKEY_CAPTURE as i32, mods | MOD_NOREPEAT, key.0 as u32).is_ok()
+                as isize,
+        )
+    }
+}
+
 pub fn switch_desktop(right: bool) {
     send_key_chord(&[VK_LWIN, VK_CONTROL, if right { VK_RIGHT } else { VK_LEFT }]);
 }
-pub fn dictate() {
+pub fn dictate() -> Result<(), String> {
     send_key_chord(&[VK_LWIN, VIRTUAL_KEY(0x48)]);
+    Ok(())
 }
-pub fn all_emoji() {
+pub fn all_emoji() -> Result<(), String> {
     send_key_chord(&[VK_LWIN, VK_OEM_PERIOD]);
+    Ok(())
 }
 
 pub fn previous_window() -> Option<Window> {

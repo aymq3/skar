@@ -103,7 +103,7 @@ impl Watcher {
             loop {
                 std::thread::sleep(Duration::from_millis(20));
                 let Some(shared) = weak.upgrade() else { break };
-                let options = shared.lock().unwrap().options;
+                let options = shared.lock().unwrap_or_else(|p| p.into_inner()).options;
                 let Some(opts) = options else {
                     last_check = None;
                     continue;
@@ -126,7 +126,7 @@ impl Watcher {
                     && !held
                     && desktop::unpressed_cursor()
                         .is_some_and(|(x, y)| opts.zone.contains(egui::pos2(x as f32, y as f32)));
-                let mut state = shared.lock().unwrap();
+                let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
                 if state.options != options {
                     continue;
                 }
@@ -144,7 +144,7 @@ impl Watcher {
     }
 
     pub fn mode(&self, options: Option<Options>) -> Mode {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if state.options.map(|o| (o.key, o.browser)) != options.map(|o| (o.key, o.browser)) {
             *state = State::default();
         }
@@ -153,7 +153,7 @@ impl Watcher {
     }
 
     pub fn collapse(&self) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if state.mode == Mode::Reveal {
             state.access = Access::default();
             state.mode = Mode::Strip;

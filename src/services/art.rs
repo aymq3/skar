@@ -157,6 +157,104 @@ pub fn platform_fallback_colors(
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_desktop_icon_name(content: &str) -> Option<String> {
+    let mut in_desktop_entry = false;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_desktop_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if in_desktop_entry {
+            if let Some(val) = line.strip_prefix("Icon=") {
+                let icon = val.trim();
+                if !icon.is_empty() {
+                    return Some(icon.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_desktop_app_icon_bytes(desktop_entry: &str) -> Option<Vec<u8>> {
+    use std::path::{Path, PathBuf};
+
+    let entry = desktop_entry.trim().trim_end_matches(".desktop");
+    if entry.is_empty() {
+        return None;
+    }
+    let filename = format!("{entry}.desktop");
+    let mut app_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        app_dirs.push(home.join(".local/share/applications"));
+    }
+    let xdg_dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for dir in xdg_dirs.split(':').filter(|s| !s.trim().is_empty()) {
+        app_dirs.push(Path::new(dir).join("applications"));
+    }
+
+    let icon_name = app_dirs.into_iter().find_map(|dir| {
+        let content = std::fs::read_to_string(dir.join(&filename)).ok()?;
+        parse_desktop_icon_name(&content)
+    })?;
+
+    if icon_name.ends_with(".svg") || icon_name.ends_with(".svgz") {
+        return None;
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let icon_path = Path::new(&icon_name);
+    if icon_path.is_absolute() {
+        candidates.push(icon_path.to_path_buf());
+    } else {
+        let sizes = ["256x256", "128x128", "64x64", "48x48"];
+        for size in sizes {
+            candidates.push(PathBuf::from(format!(
+                "/usr/share/icons/hicolor/{size}/apps/{icon_name}.png"
+            )));
+        }
+        candidates.push(PathBuf::from(format!("/usr/share/pixmaps/{icon_name}.png")));
+        for size in sizes {
+            candidates.push(PathBuf::from(format!(
+                "/var/lib/flatpak/exports/share/icons/hicolor/{size}/apps/{icon_name}.png"
+            )));
+        }
+        if let Some(home) = dirs::home_dir() {
+            for size in sizes {
+                candidates.push(home.join(format!(
+                    ".local/share/flatpak/exports/share/icons/hicolor/{size}/apps/{icon_name}.png"
+                )));
+            }
+        }
+    }
+
+    for path in candidates {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+        {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn fetch_album_art_async(
     state: AppStateHandle,
     art_url: Option<String>,
@@ -165,6 +263,7 @@ pub fn fetch_album_art_async(
     artist: String,
     album: String,
     player_name: String,
+    desktop_entry: Option<String>,
 ) {
     let blur_pct = state
         .lock()
@@ -173,8 +272,7 @@ pub fn fetch_album_art_async(
     thread::Builder::new()
         .name("album-art-fetch".into())
         .spawn(move || {
-            let bytes = platform::fetch_media_art_bytes(art_url.as_deref());
-            let decoded = bytes.and_then(|raw| {
+            let decode_bytes = |raw: Vec<u8>| {
                 let img = image::load_from_memory(&raw).ok()?;
                 let (w, h) = (img.width(), img.height());
                 if w == 0 || h == 0 {
@@ -194,7 +292,20 @@ pub fn fetch_album_art_async(
                 let rgba = thumb.into_raw();
                 let (primary, secondary) = extract_vibrant_colors(&rgba);
                 Some((tw, th, rgba, backdrop_src, blurred, primary, secondary))
-            });
+            };
+
+            // Only Linux falls back to the player's app icon, so `mut` is unused elsewhere.
+            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+            let mut decoded =
+                platform::fetch_media_art_bytes(art_url.as_deref()).and_then(decode_bytes);
+            #[cfg(target_os = "linux")]
+            if decoded.is_none() {
+                if let Some(entry) = desktop_entry.as_deref() {
+                    decoded = resolve_desktop_app_icon_bytes(entry).and_then(decode_bytes);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = desktop_entry;
 
             if let Ok(mut st) = state.lock() {
                 if st.media.track_key() != track_key {
@@ -254,5 +365,23 @@ mod tests {
         }
         let (p, _) = extract_vibrant_colors(&rgba);
         assert!((p[0] as i32 - p[2] as i32).abs() < 15);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_icon_from_desktop_entry_section_only() {
+        let desktop = "\
+[Desktop Action NewWindow]
+Icon=other-icon
+
+[Desktop Entry]
+Name=Spotify
+Icon=spotify-client
+Type=Application
+";
+        assert_eq!(
+            parse_desktop_icon_name(desktop).as_deref(),
+            Some("spotify-client")
+        );
     }
 }

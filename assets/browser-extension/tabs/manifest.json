@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Skar Tab Bridge",
+  "version": "1.0.0",
+  "description": "Lets Skar's command palette list and switch your open tabs on this computer.",
+  "permissions": ["tabs", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "scripts": ["background.js"],
+    "service_worker": "background.js"
+  },
+  "browser_specific_settings": {
+    "gecko": { "id": "tabs@skar.local" }
+  }
+}

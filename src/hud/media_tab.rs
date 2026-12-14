@@ -345,12 +345,10 @@ fn draw_lyrics_column(
             } else if matching_lyrics && !st.lyrics.synced_lines.is_empty() {
                 let active = st.lyrics.active_line_index(position);
                 let prev_id = ui.id().with((&track_key, "lyrics_last_active"));
-                let prev_active: Option<usize> = ui.data(|d| d.get_temp(prev_id));
+                let prev_active: Option<usize> = ui.data(|d| d.get_temp(prev_id)).flatten();
                 let active_changed = active != prev_active;
                 if active_changed {
-                    if let Some(a) = active {
-                        ui.data_mut(|d| d.insert_temp(prev_id, a));
-                    }
+                    ui.data_mut(|d| d.insert_temp(prev_id, active));
                 }
                 let mut requested_seek = None;
                 ScrollArea::vertical()
@@ -382,11 +380,21 @@ fn draw_lyrics_column(
                                     } else {
                                         FontId::proportional(11.5)
                                     };
+                                    let display_text = if line.text.trim().is_empty() {
+                                        "♪"
+                                    } else {
+                                        line.text.as_str()
+                                    };
                                     let wrap_w = ui.available_width();
                                     let (rect, resp) = {
                                         let size = ui
                                             .painter()
-                                            .layout(line.text.clone(), font.clone(), col, wrap_w)
+                                            .layout(
+                                                display_text.to_string(),
+                                                font.clone(),
+                                                col,
+                                                wrap_w,
+                                            )
                                             .size();
                                         ui.allocate_exact_size(size, egui::Sense::click())
                                     };
@@ -418,9 +426,12 @@ fn draw_lyrics_column(
                                     } else {
                                         col
                                     };
-                                    let galley =
-                                        ui.painter()
-                                            .layout(line.text.clone(), font, text_col, wrap_w);
+                                    let galley = ui.painter().layout(
+                                        display_text.to_string(),
+                                        font,
+                                        text_col,
+                                        wrap_w,
+                                    );
                                     ui.painter().galley(rect.min, galley, text_col);
                                     if resp.clicked() {
                                         requested_seek = Some(line.time_secs.max(0.0));

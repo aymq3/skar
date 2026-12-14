@@ -3,10 +3,10 @@ pub mod agents_tab;
 mod backdrop;
 pub mod clipboard_tab;
 pub mod compact;
+pub mod controls_tab;
 mod dashboard;
 pub mod downloads_tab;
 pub mod icons;
-mod identify_tab;
 pub mod launcher_tab;
 mod command_palette;
 pub mod media_tab;
@@ -15,13 +15,13 @@ pub mod notifications_tab;
 pub mod settings_tab;
 pub mod settings_window;
 mod screen_search;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod switcher;
 pub mod shelf_tab;
 pub mod widgets;
 
-use crate::config::{HudShape, ThemeKind};
-use crate::platform::{self, MonitorGeometry, PlaybackStatus};
+use crate::config::{DisplayMode, HudShape, ThemeKind};
+use crate::platform::{self, MonitorGeometry, MonitorInfo, PlaybackStatus};
 use crate::state::{AppStateHandle, HudTab};
 use crate::theme::ThemePalette;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2, ViewportCommand};
@@ -33,10 +33,21 @@ const MAX_EXPANDED_HEIGHT: f32 = dashboard::PANEL_HEIGHT;
 #[cfg(target_os = "windows")]
 pub const WINDOW_CANVAS_SIZE: Vec2 = Vec2::new(EXPANDED_WIDTH + 40.0, MAX_EXPANDED_HEIGHT + 22.0);
 
+/// Whether another program owns Alt+Tab, so Skar's switcher cannot take it.
+#[cfg(target_os = "linux")]
+pub fn switcher_shortcut_busy() -> bool {
+    switcher::shortcut_busy()
+}
+
 pub struct SkarApp {
     state: AppStateHandle,
     active_tab: HudTab,
     monitor: MonitorGeometry,
+    monitors: Vec<MonitorInfo>,
+    last_monitor_refresh_at: Instant,
+    last_follow_cursor_poll_at: Instant,
+    follow_cursor_candidate: Option<(MonitorGeometry, Instant)>,
+    pending_click_open: Option<Instant>,
     access: access::Watcher,
     passthrough: bool,
     expanded: bool,
@@ -67,6 +78,10 @@ pub struct SkarApp {
     last_frame_at: Instant,
     fps_smooth: f32,
     last_window_rect: Option<(f32, f32, f32, f32, f32)>,
+    /// Last visibility sent to the window. Every viewport command forces an immediate
+    /// repaint in egui, so it is only sent on change; sending it each frame kept the HUD
+    /// redrawing ~40 times a second while idle.
+    last_visible: Option<bool>,
     #[cfg(target_os = "windows")]
     last_window_clip: Option<[i32; 4]>,
     #[cfg(target_os = "linux")]
@@ -75,13 +90,15 @@ pub struct SkarApp {
     window_configured_once: bool,
     startup_frames: u32,
     clipboard_ui: clipboard_tab::ClipboardUiState,
+    controls_ui: controls_tab::ControlsUiState,
     dashboard_ui: dashboard::DashboardUi,
     launcher_ui: launcher_tab::LauncherUiState,
     commands: command_palette::Palette,
     settings_win: settings_window::SettingsWindowState,
-    identify_ui: identify_tab::IdentifyUi,
     search_screen: screen_search::SearchScreen,
-    #[cfg(windows)]
+    last_capture_shortcut: Option<usize>,
+    last_capture_options: Option<(bool, String, bool)>,
+    #[cfg(any(windows, target_os = "linux"))]
     switcher: Option<switcher::Switcher>,
     body_tab: HudTab,
     tab_changed_at: Instant,
@@ -89,11 +106,22 @@ pub struct SkarApp {
 
 impl SkarApp {
     pub fn new(state: AppStateHandle, ctx: &egui::Context) -> Self {
-        let monitor = platform::get_primary_monitor();
+        let monitors = platform::list_monitors();
+        let display_mode = state
+            .lock()
+            .map(|s| s.config.display_mode.clone())
+            .unwrap_or_default();
+        let monitor = platform::pick_monitor(&display_mode, &monitors, platform::get_cursor_pos());
+        let now = Instant::now();
         Self {
             state,
             active_tab: HudTab::Media,
             monitor,
+            monitors,
+            last_monitor_refresh_at: now,
+            last_follow_cursor_poll_at: now,
+            follow_cursor_candidate: None,
+            pending_click_open: None,
             access: access::Watcher::new(ctx.clone()),
             passthrough: false,
             expanded: false,
@@ -124,6 +152,7 @@ impl SkarApp {
             last_frame_at: Instant::now(),
             fps_smooth: 60.0,
             last_window_rect: None,
+            last_visible: None,
             #[cfg(target_os = "windows")]
             last_window_clip: None,
             #[cfg(target_os = "linux")]
@@ -132,13 +161,15 @@ impl SkarApp {
             window_configured_once: false,
             startup_frames: 0,
             clipboard_ui: clipboard_tab::ClipboardUiState::default(),
+            controls_ui: controls_tab::ControlsUiState::default(),
             dashboard_ui: dashboard::DashboardUi::default(),
             launcher_ui: launcher_tab::LauncherUiState::default(),
             commands: Default::default(),
             settings_win: settings_window::SettingsWindowState::default(),
-            identify_ui: identify_tab::IdentifyUi::default(),
             search_screen: screen_search::SearchScreen::default(),
-            #[cfg(windows)]
+            last_capture_shortcut: None,
+            last_capture_options: None,
+            #[cfg(any(windows, target_os = "linux"))]
             switcher: None,
             body_tab: HudTab::Media,
             tab_changed_at: Instant::now(),
@@ -147,18 +178,83 @@ impl SkarApp {
 }
 
 impl eframe::App for SkarApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::services::system_controls::stop_keep_awake();
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Transparent outer frame so the Notch / Floating Island pill floats seamlessly
         [0.0, 0.0, 0.0, 0.0]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.identify_ui.poll(ctx);
+        {
+            let (capture_shortcut, save_without_asking, folder, light, mut requested) = {
+                let mut st = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (
+                    st.config.capture_shortcut,
+                    st.config.capture_save_without_asking,
+                    st.config.capture_folder.clone(),
+                    st.config.settings_light_mode,
+                    std::mem::take(&mut st.capture_requested),
+                )
+            };
+            let opts_key = (save_without_asking, folder.clone(), light);
+            if self.last_capture_options.as_ref() != Some(&opts_key) {
+                self.search_screen.set_options(screen_search::CaptureOptions {
+                    save_without_asking,
+                    folder: (!folder.is_empty()).then(|| std::path::PathBuf::from(&folder)),
+                    light,
+                });
+                self.last_capture_options = Some(opts_key);
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                if self.last_capture_shortcut != Some(capture_shortcut) {
+                    if let Some(ok) = crate::commands::desktop::bind_capture(ctx, capture_shortcut)
+                    {
+                        self.last_capture_shortcut = Some(capture_shortcut);
+                        if let Ok(mut st) = self.state.lock() {
+                            let was_busy = st.capture_shortcut_busy;
+                            st.capture_shortcut_busy = !ok;
+                            if !ok && !was_busy {
+                                let name = *crate::commands::CAPTURE_SHORTCUTS
+                                    .get(capture_shortcut)
+                                    .unwrap_or(&"Capture shortcut");
+                                st.push_notification(
+                                    "Screen Capture",
+                                    format!("{name} is taken"),
+                                    "Another app (often your desktop's screenshot tool) uses this key. Remove it in your desktop's keyboard settings, or pick another shortcut in Settings → Behavior.",
+                                    false,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+                requested |= crate::commands::desktop::capture_requested();
+            }
+            if requested {
+                if let Err(error) = self.search_screen.start(ctx) {
+                    if let Ok(mut st) = self.state.lock() {
+                        st.set_status(error);
+                    }
+                }
+            }
+        }
         self.search_screen.show(ctx);
-        #[cfg(windows)]
+        if let Some(msg) = self.search_screen.take_last_message() {
+            if let Ok(mut st) = self.state.lock() {
+                st.set_status(msg);
+            }
+        }
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let (style, reduced) = {
-                let st = self.state.lock().unwrap();
+                let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 (st.config.alt_tab, st.config.reduce_motion)
             };
             // Leave the keyboard hook and preview workers uninitialized until opt-in.
@@ -175,12 +271,17 @@ impl eframe::App for SkarApp {
         self.fps_smooth = self.fps_smooth * 0.88 + inst_fps * 0.12;
         self.startup_frames = self.startup_frames.saturating_add(1);
 
+        let layout_refreshed =
+            now.duration_since(self.last_monitor_refresh_at) >= Duration::from_secs(2);
+        if layout_refreshed {
+            self.last_monitor_refresh_at = now;
+            self.monitors = platform::list_monitors();
+        }
         #[cfg(target_os = "windows")]
         let audit_position = now.duration_since(self.last_center_check_at) >= Duration::from_millis(400);
         #[cfg(target_os = "windows")]
         if audit_position {
             self.last_center_check_at = now;
-            self.monitor = platform::get_primary_monitor();
         }
 
         // Detect drag-and-drop files
@@ -207,7 +308,12 @@ impl eframe::App for SkarApp {
                 _ => false,
             }
         };
-        let clicked = ctx.input(|i| i.pointer.any_click());
+        let (clicked, double_clicked) = ctx.input(|i| {
+            (
+                i.pointer.any_click(),
+                i.pointer.button_double_clicked(egui::PointerButton::Primary),
+            )
+        });
 
         let mut should_close = false;
         let mut is_animating = false;
@@ -218,6 +324,7 @@ impl eframe::App for SkarApp {
         let expanded_w = EXPANDED_WIDTH;
         let target_panel_h = match self.active_tab {
             HudTab::Media => 200.0f32,
+            HudTab::Controls => 206.0f32,
             HudTab::Shelf => 196.0f32,
             HudTab::Clipboard => 212.0f32,
             HudTab::Widgets => dashboard::PANEL_HEIGHT,
@@ -225,7 +332,6 @@ impl eframe::App for SkarApp {
             HudTab::Downloads => 208.0f32,
             HudTab::Agents => 242.0f32,
             HudTab::Notifications => 212.0f32,
-            HudTab::IdentifySong => 232.0f32,
             HudTab::Settings => 196.0f32,
         };
         let max_expanded_h = MAX_EXPANDED_HEIGHT;
@@ -256,6 +362,57 @@ impl eframe::App for SkarApp {
             }
             visible = st.hud_visible;
             st.perf.fps = self.fps_smooth;
+
+            let display_mode = st.config.display_mode.clone();
+            match &display_mode {
+                DisplayMode::Primary | DisplayMode::Named(_) => {
+                    self.follow_cursor_candidate = None;
+                    let target = platform::pick_monitor(&display_mode, &self.monitors, None);
+                    if target != self.monitor {
+                        self.monitor = target;
+                    }
+                }
+                DisplayMode::FollowCursor => {
+                    let current_still_present =
+                        self.monitors.iter().any(|m| m.geometry == self.monitor);
+                    if !current_still_present {
+                        self.monitor = platform::pick_monitor(
+                            &display_mode,
+                            &self.monitors,
+                            platform::get_cursor_pos(),
+                        );
+                        self.follow_cursor_candidate = None;
+                    } else if !self.expanded && !st.config.pin_open {
+                        if now.duration_since(self.last_follow_cursor_poll_at)
+                            >= Duration::from_millis(100)
+                        {
+                            self.last_follow_cursor_poll_at = now;
+                            let target = platform::pick_monitor(
+                                &display_mode,
+                                &self.monitors,
+                                platform::get_cursor_pos(),
+                            );
+                            if target == self.monitor {
+                                self.follow_cursor_candidate = None;
+                            } else {
+                                match self.follow_cursor_candidate {
+                                    Some((cand, since)) if cand == target => {
+                                        if now.duration_since(since) >= Duration::from_millis(400) {
+                                            self.monitor = target;
+                                            self.follow_cursor_candidate = None;
+                                        }
+                                    }
+                                    _ => {
+                                        self.follow_cursor_candidate = Some((target, now));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.follow_cursor_candidate = None;
+                    }
+                }
+            }
 
             if let Some(toast) = &st.active_toast {
                 if toast.created_at.elapsed().as_secs_f32() >= toast.duration_secs {
@@ -304,7 +461,9 @@ impl eframe::App for SkarApp {
                 self.last_global_cursor_at = now;
                 if let Some((cx, cy)) = platform::get_cursor_pos() {
                     let ppp_est = ctx.pixels_per_point().max(0.5);
-                    let zone_w = (st.config.compact_width_px.clamp(150.0, 360.0) * ppp_est) as i32;
+                    // Follow the bar's current width, which grows during playback.
+                    let zone_w = (st.config.compact_width_px.clamp(150.0, 360.0).max(self.compact_w_pos)
+                        * ppp_est) as i32;
                     let zone_h = ((compact_h + 8.0) * ppp_est) as i32;
                     let zone_x0 = self.monitor.x + (self.monitor.width - zone_w) / 2;
                     let zone_y0 = self.monitor.y
@@ -343,24 +502,30 @@ impl eframe::App for SkarApp {
             self.last_pin_open = st.config.pin_open;
 
             let can_flip = now.duration_since(self.last_state_flip_at) > Duration::from_millis(260);
+            let allow_hover_expand = st.config.hover_expand && !st.config.open_on_click_only;
+            let hover_dwell = Duration::from_millis(st.config.hover_delay_ms.min(1000) as u64);
             if !pointer_in_shell && !hovered_files {
                 self.collapse_wait_pointer_leave = false;
                 self.hover_entered_at = None;
+                self.pending_click_open = None;
             }
             if matches!(mode, access::Mode::Hidden | access::Mode::Strip) {
                 self.expanded = false;
                 self.hover_entered_at = None;
                 self.last_hovered_at = None;
                 self.collapse_wait_pointer_leave = false;
+                self.pending_click_open = None;
             } else if mode == access::Mode::Reveal && !self.expanded {
                 self.expanded = true;
                 self.last_hovered_at = Some(now);
                 self.last_state_flip_at = now;
+                self.pending_click_open = None;
             } else if pin_just_disabled {
                 // Immediately collapse when the user turns off Pin Expanded (from Settings or top bar)
                 self.expanded = false;
                 self.collapse_wait_pointer_leave = true;
                 self.last_state_flip_at = now;
+                self.pending_click_open = None;
                 ctx.memory_mut(|m| {
                     if let Some(fid) = m.focused() {
                         m.surrender_focus(fid);
@@ -369,25 +534,62 @@ impl eframe::App for SkarApp {
             } else if pointer_in_shell || hovered_files {
                 self.last_hovered_at = Some(now);
                 let entered = *self.hover_entered_at.get_or_insert(now);
-                if hovered_files || clicked {
+                if hovered_files {
+                    self.collapse_wait_pointer_leave = false;
+                    self.pending_click_open = None;
+                    if !self.expanded {
+                        self.expanded = true;
+                        self.last_state_flip_at = now;
+                    }
+                } else if double_clicked
+                    && st.config.double_click_hides
+                    && !self.expanded
+                    && self.spring_pos < 0.22
+                {
+                    self.pending_click_open = None;
+                    self.expanded = false;
+                    self.spring_pos = 0.0;
+                    self.spring_vel = 0.0;
+                    self.hover_entered_at = None;
+                    self.last_hovered_at = None;
+                    self.collapse_wait_pointer_leave = true;
+                    st.hud_visible = false;
+                    visible = false;
+                } else if clicked && !self.expanded {
+                    if st.config.double_click_hides {
+                        self.pending_click_open.get_or_insert(now);
+                    } else {
+                        self.collapse_wait_pointer_leave = false;
+                        self.expanded = true;
+                        self.last_state_flip_at = now;
+                    }
+                } else if self
+                    .pending_click_open
+                    .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(240))
+                {
+                    self.pending_click_open = None;
                     self.collapse_wait_pointer_leave = false;
                     if !self.expanded {
                         self.expanded = true;
                         self.last_state_flip_at = now;
                     }
                 } else if can_flip
-                    && st.config.hover_expand
+                    && allow_hover_expand
                     && !self.collapse_wait_pointer_leave
                     && !self.expanded
-                    && now.duration_since(entered) >= Duration::from_millis(150)
+                    && now.duration_since(entered) >= hover_dwell
                 {
+                    self.pending_click_open = None;
                     self.expanded = true;
                     self.last_state_flip_at = now;
                 }
                 if hovered_files && st.config.enabled_tabs.shelf {
                     self.active_tab = HudTab::Shelf;
                 }
-                if !self.expanded && st.config.hover_expand && !self.collapse_wait_pointer_leave {
+                if !self.expanded
+                    && ((allow_hover_expand && !self.collapse_wait_pointer_leave)
+                        || self.pending_click_open.is_some())
+                {
                     is_animating = true;
                 }
             } else if !st.config.pin_open {
@@ -531,8 +733,25 @@ impl eframe::App for SkarApp {
                 }
             }
 
+            if !st.config.osd_enabled {
+                st.controls.osd = None;
+            } else if let Some(osd) = st.controls.osd {
+                let age = osd.started_at.elapsed().as_secs_f32();
+                if age >= 1.50 {
+                    st.controls.osd = None;
+                } else if st.config.reduce_motion {
+                    ctx.request_repaint_after(Duration::from_secs_f32((1.50 - age).max(0.01)));
+                } else if age < 0.14 || age >= 1.25 {
+                    is_animating = true;
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f32((1.25 - age).max(0.01)));
+                }
+            }
+
             let compact_w = if st.active_toast.is_some() {
                 316.0
+            } else if st.controls.osd.is_some() {
+                st.config.compact_width_px.clamp(150.0, 360.0).max(204.0)
             } else {
                 let playing_now =
                     st.media.has_track() && st.media.status == PlaybackStatus::Playing;
@@ -612,8 +831,13 @@ impl eframe::App for SkarApp {
             self.settings_win.open_commands();
             if let Ok(mut st) = self.state.lock() { st.hud_visible = true; }
         }
-        ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
+        if self.last_visible != Some(visible) {
+            self.last_visible = Some(visible);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
+        }
         if !visible {
+            // Settings lives in its own viewport and must stay usable while the HUD is hidden.
+            self.settings_win.show(ctx, &self.state, self.monitor);
             ctx.request_repaint_after(Duration::from_millis(300));
             return;
         }
@@ -901,6 +1125,7 @@ impl eframe::App for SkarApp {
                             if consumed {
                                 // Toast Dismiss / Snooze button consumed the click — don't expand!
                                 self.expanded = false;
+                                self.pending_click_open = None;
                                 self.collapse_wait_pointer_leave = true;
                             }
                         });
@@ -975,6 +1200,11 @@ impl eframe::App for SkarApp {
         if is_animating {
             // Full native VSync / GPU frame pacing during morph animation
             ctx.request_repaint();
+        } else if self.pending_click_open.is_some() {
+            // Wake up when the double-click window ends so a single click opens promptly.
+            ctx.request_repaint_after(Duration::from_millis(60));
+        } else if self.follow_cursor_candidate.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         } else if need_media_repaint {
             ctx.request_repaint_after(Duration::from_millis(66));
         } else {
@@ -1024,14 +1254,14 @@ impl SkarApp {
             if show_tab_icons {
                 for (tab, icon) in [
                     (HudTab::Media, icons::Icon::Music),
+                    (HudTab::Controls, icons::Icon::Controls),
                     (HudTab::Shelf, icons::Icon::Folder),
                     (HudTab::Clipboard, icons::Icon::Clipboard),
                     (HudTab::Widgets, icons::Icon::Dashboard),
-                    (HudTab::Launcher, icons::Icon::Grid),
+                    (HudTab::Launcher, icons::Icon::Rocket),
                     (HudTab::Downloads, icons::Icon::Download),
                     (HudTab::Agents, icons::Icon::Terminal),
                     (HudTab::Notifications, icons::Icon::Bell),
-                    (HudTab::IdentifySong, icons::Icon::AudioWaveform),
                 ] {
                     if !st.config.enabled_tabs.is_enabled(tab) {
                         continue;
@@ -1165,9 +1395,19 @@ impl SkarApp {
                 )
                 .clicked()
                 {
-                    let res = platform::toggle_mic_mute();
-                    st.mic_call.mic_muted = res.unwrap_or(!st.mic_call.mic_muted);
-                    confirm = res.is_some();
+                    match platform::toggle_mic_mute() {
+                        Some(muted) => {
+                            st.mic_call.mic_muted = muted;
+                            confirm = true;
+                        }
+                        None => st.push_notification(
+                            "Microphone",
+                            "No microphone found",
+                            "Connect a microphone, then try again.",
+                            false,
+                            false,
+                        ),
+                    }
                 }
 
                 if let Some(t_c) = st.weather.temp_c {
@@ -1196,8 +1436,8 @@ impl SkarApp {
                 }
             });
         });
-        if confirm && !self.identify_ui.is_listening() {
-            #[cfg(target_os = "windows")]
+        if confirm {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             platform::feedback::play(st.config.interface_sounds, st.config.controller_haptics);
         }
 
@@ -1242,6 +1482,13 @@ impl SkarApp {
             HudTab::Media => {
                 media_tab::draw_media_tab(ui, st, &self.state, pal, self.album_tex.as_ref())
             }
+            HudTab::Controls => controls_tab::draw_controls_tab(
+                ui,
+                st,
+                &self.state,
+                &mut self.controls_ui,
+                pal,
+            ),
             HudTab::Shelf => shelf_tab::draw_shelf_tab(ui, st, &self.state, pal, hovered_files),
             HudTab::Clipboard => {
                 clipboard_tab::draw_clipboard_tab(ui, st, &mut self.clipboard_ui, pal)
@@ -1257,14 +1504,6 @@ impl SkarApp {
             HudTab::Downloads => downloads_tab::draw_downloads_tab(ui, st, pal),
             HudTab::Agents => agents_tab::draw_agents_tab(ui, st, pal),
             HudTab::Notifications => notifications_tab::draw_notifications_tab(ui, st, pal),
-            HudTab::IdentifySong => identify_tab::draw_identify_tab(
-                ui,
-                &mut self.identify_ui,
-                pal,
-                st.config.reduce_motion,
-                &st.media,
-                self.album_tex.as_ref(),
-            ),
             HudTab::Settings => settings_tab::draw_settings_tab(ui, st, pal),
         }
     }

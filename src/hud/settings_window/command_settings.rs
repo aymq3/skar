@@ -8,6 +8,10 @@ pub(super) struct Editor {
     edit: Option<usize>,
 }
 impl Editor {
+    pub(super) fn open_general(&mut self) {
+        self.page = 0;
+    }
+
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
@@ -31,7 +35,7 @@ impl Editor {
         let before = prefs.clone();
         match self.page {
             0 => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     use crate::commands::SHORTCUTS;
                     setting_row(ui, p, h, "commands", "Open palette", None, |ui| {
@@ -102,7 +106,7 @@ impl Editor {
                     "Pause clipboard history",
                     Some("Also pauses capture for Skar’s Clipboard tab."),
                 );
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 toggle_row(
                     ui,
                     p,

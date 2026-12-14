@@ -1,11 +1,16 @@
 use crate::hud::icons::Icon;
 use crate::hud::widgets;
 use crate::platform;
-use crate::services::clipboard::{copy_item_to_clipboard, save_clipboard_history};
+use crate::services::clipboard::{
+    copy_item_to_clipboard, copy_text_to_clipboard, delete_clip_images, parse_color,
+    save_clipboard_history,
+};
 use crate::state::{ClipboardKind, SharedState};
 use crate::theme::ThemePalette;
 use egui::{Color32, ColorImage, RichText, ScrollArea, TextureHandle, TextureOptions, Ui, Vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipFilter {
@@ -38,10 +43,17 @@ impl ClipFilter {
     }
 }
 
+pub struct OcrJob {
+    pub clip_id: String,
+    pub rx: mpsc::Receiver<Result<(), String>>,
+}
+
 pub struct ClipboardUiState {
     pub filter: ClipFilter,
     pub query: String,
     pub thumb_cache: HashMap<String, TextureHandle>,
+    pub search_cache: HashMap<String, (String, Option<String>)>,
+    pub ocr_job: Option<OcrJob>,
 }
 
 impl Default for ClipboardUiState {
@@ -50,6 +62,8 @@ impl Default for ClipboardUiState {
             filter: ClipFilter::All,
             query: String::new(),
             thumb_cache: HashMap::new(),
+            search_cache: HashMap::new(),
+            ocr_job: None,
         }
     }
 }
@@ -92,6 +106,7 @@ pub fn draw_clipboard_tab(
                 )
                 .clicked()
                 {
+                    delete_clip_images(st.clipboard.iter().filter(|c| !c.pinned));
                     st.clipboard.retain(|c| c.pinned);
                     save_clipboard_history(&st.clipboard);
                 }
@@ -104,6 +119,33 @@ pub fn draw_clipboard_tab(
     ui_state
         .thumb_cache
         .retain(|id, _| st.clipboard.iter().any(|c| c.id == *id));
+
+    if let Some(job) = &ui_state.ocr_job {
+        match job.rx.try_recv() {
+            Ok(Ok(())) => {
+                ui_state.ocr_job = None;
+                st.set_status("Text copied.");
+            }
+            Ok(Err(err)) => {
+                ui_state.ocr_job = None;
+                st.set_status(err);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                ui_state.ocr_job = None;
+                st.set_status("OCR failed.");
+            }
+        }
+    }
+
+    if ui_state.search_cache.len() > st.clipboard.len() + 16 {
+        let live: HashSet<&str> = st.clipboard.iter().map(|c| c.fingerprint.as_str()).collect();
+        ui_state
+            .search_cache
+            .retain(|fp, _| live.contains(fp.as_str()));
+    }
 
     let q_lower = ui_state.query.to_lowercase();
     let mut indices: Vec<usize> = st
@@ -119,13 +161,26 @@ pub fn draw_clipboard_tab(
                 ClipFilter::Image => c.kind == ClipboardKind::Image,
                 ClipFilter::Files => c.kind == ClipboardKind::Files,
             };
-            let query_ok = q_lower.is_empty()
-                || c.preview.to_lowercase().contains(&q_lower)
-                || c.text
+            if !filter_ok {
+                return false;
+            }
+            if q_lower.is_empty() {
+                return true;
+            }
+            let (preview_lower, text_lower) = ui_state
+                .search_cache
+                .entry(c.fingerprint.clone())
+                .or_insert_with(|| {
+                    (
+                        c.preview.to_lowercase(),
+                        c.text.as_ref().map(|t| t.to_lowercase()),
+                    )
+                });
+            preview_lower.contains(&q_lower)
+                || text_lower
                     .as_ref()
-                    .map(|t| t.to_lowercase().contains(&q_lower))
-                    .unwrap_or(false);
-            filter_ok && query_ok
+                    .map(|t| t.contains(&q_lower))
+                    .unwrap_or(false)
         })
         .map(|(i, _)| i)
         .collect();
@@ -242,6 +297,21 @@ pub fn draw_clipboard_tab(
                             }
                         }
 
+                        if item.kind == ClipboardKind::Text {
+                            if let Some([r, g, b, a]) = item.text.as_deref().and_then(parse_color) {
+                                let color = Color32::from_rgba_unmultiplied(r, g, b, a);
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 3.0, color);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    3.0,
+                                    egui::Stroke::new(1.0_f32, pal.card_border),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+
                         ui.label(
                             RichText::new(truncate(&item.preview, 40))
                                 .size(11.0)
@@ -313,6 +383,63 @@ pub fn draw_clipboard_tab(
                                     Err(e) => copied_msg = Some(e),
                                 }
                             }
+                            if item.kind == ClipboardKind::Image {
+                                if let Some(img_path) = item.image_path.clone() {
+                                    let is_running = ui_state
+                                        .ocr_job
+                                        .as_ref()
+                                        .is_some_and(|j| j.clip_id == item.id);
+                                    let any_running = ui_state.ocr_job.is_some();
+                                    if is_running {
+                                        ui.add_enabled_ui(false, |ui| {
+                                            ui.add(egui::Spinner::new().size(14.0));
+                                        });
+                                    } else {
+                                        let resp = ui
+                                            .add_enabled_ui(!any_running, |ui| {
+                                                widgets::icon_btn(
+                                                    ui,
+                                                    Icon::TextScan,
+                                                    18.0,
+                                                    Color32::TRANSPARENT,
+                                                    if any_running {
+                                                        pal.text_secondary.gamma_multiply(0.4)
+                                                    } else {
+                                                        pal.text_secondary
+                                                    },
+                                                    "Copy text",
+                                                )
+                                            })
+                                            .inner;
+                                        if resp.clicked() {
+                                            let (tx, rx) = mpsc::channel();
+                                            let ctx = ui.ctx().clone();
+                                            std::thread::Builder::new()
+                                                .name("clip-ocr".into())
+                                                .spawn(move || {
+                                                    let res = image::open(&img_path)
+                                                        .map_err(|e| {
+                                                            format!("Couldn't open image: {e}")
+                                                        })
+                                                        .map(|img| img.to_rgba8())
+                                                        .and_then(|rgba| {
+                                                            crate::hud::screen_search::actions::read_text(&rgba)
+                                                        })
+                                                        .and_then(|text| {
+                                                            copy_text_to_clipboard(&text)
+                                                        });
+                                                    let _ = tx.send(res);
+                                                    ctx.request_repaint();
+                                                })
+                                                .ok();
+                                            ui_state.ocr_job = Some(OcrJob {
+                                                clip_id: item.id.clone(),
+                                                rx,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                         });
                     });
                 });
@@ -326,7 +453,8 @@ pub fn draw_clipboard_tab(
         save_clipboard_history(&st.clipboard);
     }
     if let Some(i) = delete_idx {
-        st.clipboard.remove(i);
+        let removed = st.clipboard.remove(i);
+        delete_clip_images([&removed]);
         save_clipboard_history(&st.clipboard);
     }
     if let Some(m) = copied_msg {

@@ -84,7 +84,7 @@ fn capture_displays() -> Vec<Snapshot> {
     use x11rb::connection::Connection;
     use x11rb::protocol::randr::ConnectionExt;
 
-    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session == "wayland") {
+    if platform::is_wayland_session() {
         return Vec::new();
     }
 

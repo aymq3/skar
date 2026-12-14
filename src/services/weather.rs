@@ -104,6 +104,9 @@ fn fetch_weather_once(state: &AppStateHandle) -> bool {
     };
 
     let Some((city, lat, lon)) = coords else {
+        if WEATHER_GEN.load(Ordering::SeqCst) != my_gen {
+            return false;
+        }
         if let Ok(mut st) = state.lock() {
             st.weather.loading = false;
             st.weather.last_error = Some("Location unavailable (set city in Settings)".into());
@@ -142,6 +145,10 @@ fn fetch_weather_once(state: &AppStateHandle) -> bool {
         }
     }
 
+    // A newer refresh owns the loading state now.
+    if WEATHER_GEN.load(Ordering::SeqCst) != my_gen {
+        return false;
+    }
     if let Ok(mut st) = state.lock() {
         st.weather.loading = false;
         st.weather.last_error = Some("Weather fetch failed".into());

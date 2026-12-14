@@ -1,7 +1,7 @@
 use crate::config::{HudShape, ThemeKind};
 use crate::platform::{
-    BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, NotificationEntry,
-    PlatformEvent, PlaybackStatus, SystemAction,
+    BatteryInfo, GpuTelemetry, MediaCommand, MediaInfo, MonitorGeometry, MonitorInfo,
+    NotificationEntry, PlatformEvent, PlaybackStatus, SystemAction,
 };
 use chrono::Local;
 use std::fs;
@@ -28,6 +28,81 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
         let root = conn.setup().roots[screen_num].root;
         let reply = conn.query_pointer(root).ok()?.reply().ok()?;
         Some((reply.root_x as i32, reply.root_y as i32))
+    })
+}
+
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    let result = with_x11(|conn, screen_num| {
+        let screen = &conn.setup().roots[screen_num];
+        let root = screen.root;
+        let primary_output = conn
+            .randr_get_output_primary(root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.output)
+            .unwrap_or(0);
+
+        let mut monitors = Vec::new();
+        if let Ok(res_cookie) = conn.randr_get_screen_resources_current(root) {
+            if let Ok(res) = res_cookie.reply() {
+                for &output in &res.outputs {
+                    let Ok(out_cookie) =
+                        conn.randr_get_output_info(output, res.config_timestamp)
+                    else {
+                        continue;
+                    };
+                    let Ok(out) = out_cookie.reply() else {
+                        continue;
+                    };
+                    if out.crtc == 0 {
+                        continue;
+                    }
+                    let Ok(crtc_cookie) =
+                        conn.randr_get_crtc_info(out.crtc, res.config_timestamp)
+                    else {
+                        continue;
+                    };
+                    let Ok(crtc) = crtc_cookie.reply() else {
+                        continue;
+                    };
+                    if crtc.width == 0 || crtc.height == 0 {
+                        continue;
+                    }
+                    let name = String::from_utf8_lossy(&out.name).into_owned();
+                    monitors.push(MonitorInfo {
+                        name,
+                        geometry: MonitorGeometry {
+                            x: crtc.x as i32,
+                            y: crtc.y as i32,
+                            width: crtc.width as i32,
+                            height: crtc.height as i32,
+                        },
+                        primary: output == primary_output,
+                    });
+                }
+            }
+        }
+        if monitors.is_empty() {
+            monitors.push(MonitorInfo {
+                name: "Default".to_owned(),
+                geometry: MonitorGeometry {
+                    x: 0,
+                    y: 0,
+                    width: screen.width_in_pixels as i32,
+                    height: screen.height_in_pixels as i32,
+                },
+                primary: true,
+            });
+        }
+        Some(monitors)
+    });
+
+    result.unwrap_or_else(|| {
+        vec![MonitorInfo {
+            name: "Default".to_owned(),
+            geometry: MonitorGeometry::default(),
+            primary: true,
+        }]
     })
 }
 
@@ -85,27 +160,77 @@ fn intern(conn: &impl Connection, name: &str) -> Option<u32> {
         .map(|r| r.atom)
 }
 
+/// True unless the window advertises a `_NET_WM_PID` that belongs to another process.
+fn owned_by_skar(conn: &impl Connection, win: Window) -> bool {
+    let Some(atom) = intern(conn, "_NET_WM_PID") else {
+        return true;
+    };
+    conn.get_property(false, win, atom, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut v| v.next()))
+        .is_none_or(|pid| pid == std::process::id())
+}
+
+/// Window ids already found per title. The HUD re-checks its own position several times a
+/// second, and a full tree walk costs hundreds of X round trips, so a cached id is reused
+/// while it still carries the title.
+static WINDOW_CACHE: std::sync::Mutex<Vec<(String, Window)>> = std::sync::Mutex::new(Vec::new());
+
+fn window_has_title(conn: &impl Connection, win: Window, net_wm_name: Option<u32>, target: &str) -> bool {
+    let matches = |prop: u32, ty: u32| {
+        conn.get_property(false, win, prop, ty, 0, 128)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| String::from_utf8_lossy(&r.value) == target)
+    };
+    matches(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())
+        || net_wm_name.is_some_and(|atom| matches(atom, AtomEnum::ANY.into()))
+}
+
+/// Finds one of Skar's own windows by title, ignoring other apps' windows with the same name.
 fn find_window_by_title(conn: &impl Connection, root: Window, target: &str) -> Option<Window> {
     let net_wm_name = intern(conn, "_NET_WM_NAME");
+    let mut cache = WINDOW_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(pos) = cache.iter().position(|(t, _)| t == target) {
+        let win = cache[pos].1;
+        if window_has_title(conn, win, net_wm_name, target) {
+            return Some(win);
+        }
+        cache.remove(pos);
+    }
+    let found = search_window_by_title(conn, root, target, net_wm_name);
+    if let Some(win) = found {
+        cache.push((target.to_string(), win));
+    }
+    found
+}
+
+fn search_window_by_title(
+    conn: &impl Connection,
+    root: Window,
+    target: &str,
+    net_wm_name: Option<u32>,
+) -> Option<Window> {
     let tree = conn.query_tree(root).ok()?.reply().ok()?;
     for &child in &tree.children {
+        let mut titled = false;
         if let Ok(cookie) = conn.get_property(false, child, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 128) {
             if let Ok(reply) = cookie.reply() {
-                if String::from_utf8_lossy(&reply.value) == target {
-                    return Some(child);
-                }
+                titled |= String::from_utf8_lossy(&reply.value) == target;
             }
         }
-        if let Some(atom) = net_wm_name {
+        if let Some(atom) = net_wm_name.filter(|_| !titled) {
             if let Ok(cookie) = conn.get_property(false, child, atom, AtomEnum::ANY, 0, 128) {
                 if let Ok(reply) = cookie.reply() {
-                    if String::from_utf8_lossy(&reply.value) == target {
-                        return Some(child);
-                    }
+                    titled |= String::from_utf8_lossy(&reply.value) == target;
                 }
             }
         }
-        if let Some(found) = find_window_by_title(conn, child, target) {
+        if titled && owned_by_skar(conn, child) {
+            return Some(child);
+        }
+        if let Some(found) = search_window_by_title(conn, child, target, net_wm_name) {
             return Some(found);
         }
     }
@@ -255,10 +380,10 @@ pub fn set_window_bounds_atomic(title: &str, x: i32, y: i32, _w: u32, _h: u32) {
     let _ = with_x11(|conn, screen_num| {
         let root = conn.setup().roots[screen_num].root;
         let win = find_window_by_title(conn, root, title)?;
-        let mut aux = ConfigureWindowAux::new().x(x).y(y);
-        if LINUX_ALWAYS_ON_TOP.load(Ordering::Relaxed) {
-            aux = aux.stack_mode(StackMode::ABOVE);
-        }
+        // Move only. _NET_WM_STATE_ABOVE already keeps the HUD on top, and some window
+        // managers (xfwm4) focus any window that asks to be raised, which would steal
+        // focus from the app the user just switched to.
+        let aux = ConfigureWindowAux::new().x(x).y(y);
         let _ = conn.configure_window(win, &aux);
         let _ = conn.flush();
         Some(())
@@ -562,17 +687,19 @@ fn run_x11_hotkey_loop(tx: Sender<PlatformEvent>) {
         base_mod | ModMask::M2,
         base_mod | ModMask::LOCK | ModMask::M2,
     ];
+    let mut grabbed = true;
     for mods in variants {
-        let _ = conn.grab_key(
-            false,
-            root,
-            mods,
-            keycode,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-        );
+        grabbed &= conn
+            .grab_key(false, root, mods, keycode, GrabMode::ASYNC, GrabMode::ASYNC)
+            .ok()
+            .is_some_and(|c| c.check().is_ok());
     }
     let _ = conn.flush();
+    if !grabbed {
+        // The desktop or another app owns the combination (XFCE binds it to Find Cursor).
+        super::mic_shortcut_unavailable(&tx);
+        return;
+    }
 
     while let Ok(event) = conn.wait_for_event() {
         if let x11rb::protocol::Event::KeyPress(kp) = event {
@@ -584,6 +711,10 @@ fn run_x11_hotkey_loop(tx: Sender<PlatformEvent>) {
 }
 
 fn run_dbus_notification_monitor(tx: Sender<PlatformEvent>) {
+    if super::notify_linux::run_zbus_notification_monitor(&tx) {
+        return;
+    }
+
     let Ok(mut child) = Command::new("dbus-monitor")
         .args([
             "--session",
@@ -597,6 +728,8 @@ fn run_dbus_notification_monitor(tx: Sender<PlatformEvent>) {
     };
 
     let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
         return;
     };
     let reader = BufReader::new(stdout);
@@ -612,8 +745,10 @@ fn run_dbus_notification_monitor(tx: Sender<PlatformEvent>) {
             }
             collecting = true;
             strings.clear();
-        } else if collecting && trimmed.starts_with("string \"") && trimmed.ends_with('"') {
-            let inner = &trimmed[8..trimmed.len() - 1];
+        } else if let Some(inner) = collecting
+            .then(|| trimmed.strip_prefix("string \"")?.strip_suffix('"'))
+            .flatten()
+        {
             strings.push(inner.replace("\\\"", "\""));
             // Notify signature: (app_name, replaces_id, app_icon, summary, body, ...)
             // Strings collected in order: [0]=app_name, [1]=app_icon, [2]=summary, [3]=body
@@ -624,6 +759,8 @@ fn run_dbus_notification_monitor(tx: Sender<PlatformEvent>) {
             }
         }
     }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn emit_parsed_dbus_notif(tx: &Sender<PlatformEvent>, strings: &[String], seq: &mut u64) {
@@ -641,6 +778,7 @@ fn emit_parsed_dbus_notif(tx: &Sender<PlatformEvent>, strings: &[String], seq: &
         body,
         timestamp: Local::now(),
         is_urgent: false,
+        ..Default::default()
     }));
 }
 
@@ -721,6 +859,14 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
+                label: "Capture screen".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.tx.send(PlatformEvent::TrayCaptureScreen);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Settings...".into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayOpenSettings);
@@ -746,8 +892,29 @@ fn start_tray(tx: Sender<PlatformEvent>) {
     let _ = service.run();
 }
 
+/// The playerctl instance whose track the HUD is showing, so controls act on that player.
+static SHOWN_PLAYER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(super) fn set_shown_player(instance: Option<String>) {
+    if let Ok(mut shown) = SHOWN_PLAYER.lock() {
+        *shown = instance;
+    }
+}
+
+pub(super) fn shown_player() -> Option<String> {
+    SHOWN_PLAYER.lock().ok().and_then(|p| p.clone())
+}
+
+pub fn wait_for_media_change(timeout: std::time::Duration) {
+    super::mpris_linux::wait_for_change(timeout);
+}
+
 pub fn query_media_info() -> MediaInfo {
-    // Prefer playerctl --all-players if available so we inspect EVERY active MPRIS2 player
+    if let Some(info) = super::mpris_linux::query_media_info_dbus() {
+        return info;
+    }
+
+    // Fallback: playerctl --all-players if available so we inspect EVERY active MPRIS2 player
     // (browsers playing YouTube/Twitch/Kick, Spotify, VLC, mpv, etc.) and always pick an
     // actively Playing meaningful session over a Paused background player!
     if let Ok(out) = Command::new("playerctl")
@@ -755,13 +922,13 @@ pub fn query_media_info() -> MediaInfo {
             "--all-players",
             "metadata",
             "--format",
-            "{{playerName}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}",
+            "{{playerName}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}\t{{playerInstance}}\t{{xesam:url}}",
         ])
         .output()
     {
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut best: Option<MediaInfo> = None;
+            let mut best: Option<(MediaInfo, Option<String>)> = None;
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split('\t').collect();
                 if parts.len() < 7 {
@@ -778,10 +945,16 @@ pub fn query_media_info() -> MediaInfo {
                     .get(7)
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+                let mut title = parts[2].trim().to_string();
+                if title.is_empty() {
+                    if let Some(name) = parts.get(9).and_then(|u| title_from_url(u.trim())) {
+                        title = name;
+                    }
+                }
                 let cand = MediaInfo {
                     player_name: parts[0].trim().to_string(),
                     status,
-                    title: parts[2].trim().to_string(),
+                    title,
                     artist: parts[3].trim().to_string(),
                     album: parts[4].trim().to_string(),
                     position_secs: pos_us.unwrap_or(0.0) / 1_000_000.0,
@@ -789,25 +962,42 @@ pub fn query_media_info() -> MediaInfo {
                     timeline_anchor: None,
                     duration_secs: len_us / 1_000_000.0,
                     art_url: art,
+                    desktop_entry: None,
                 };
-                if !cand.is_meaningful_media() {
+                let instance = parts
+                    .get(8)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if super::is_media_player_filtered(&cand.player_name) || !cand.is_meaningful_media()
+                {
                     continue;
                 }
                 if cand.status == PlaybackStatus::Playing {
+                    set_shown_player(instance);
                     return cand;
                 }
                 if best.is_none() {
-                    best = Some(cand);
+                    best = Some((cand, instance));
                 }
             }
-            if let Some(info) = best {
+            if let Some((info, instance)) = best {
+                set_shown_player(instance);
                 return info;
             }
         }
     }
 
     // Fallback: direct D-Bus MPRIS2 query across ALL registered players via gdbus
+    set_shown_player(None);
     query_mpris_via_gdbus().unwrap_or_default()
+}
+
+/// Players leave the title empty for untagged local files; show the file name instead.
+pub(super) fn title_from_url(url: &str) -> Option<String> {
+    let path = url.strip_prefix("file://")?;
+    let decoded = urlencoding::decode(path).ok()?;
+    let stem = std::path::Path::new(decoded.as_ref()).file_stem()?.to_string_lossy();
+    (!stem.trim().is_empty()).then(|| stem.into_owned())
 }
 
 fn find_all_mpris_buses() -> Vec<String> {
@@ -841,7 +1031,7 @@ fn query_mpris_via_gdbus() -> Option<MediaInfo> {
     let mut best: Option<MediaInfo> = None;
     for bus in find_all_mpris_buses() {
         if let Some(cand) = query_single_mpris_bus(&bus) {
-            if !cand.is_meaningful_media() {
+            if super::is_media_player_filtered(&cand.player_name) || !cand.is_meaningful_media() {
                 continue;
             }
             if cand.status == PlaybackStatus::Playing {
@@ -897,6 +1087,11 @@ fn query_single_mpris_bus(bus: &str) -> Option<MediaInfo> {
         .ok()?;
     let meta = String::from_utf8_lossy(&meta_out.stdout);
     let title = extract_gvariant_string(&meta, "xesam:title': <");
+    let title = if title.trim().is_empty() {
+        title_from_url(&extract_gvariant_string(&meta, "xesam:url': <")).unwrap_or(title)
+    } else {
+        title
+    };
     let artist = extract_gvariant_string(&meta, "xesam:artist': <[");
     let album = extract_gvariant_string(&meta, "xesam:album': <");
     let art_url = {
@@ -952,6 +1147,7 @@ fn query_single_mpris_bus(bus: &str) -> Option<MediaInfo> {
         timeline_anchor: None,
         duration_secs,
         art_url,
+        desktop_entry: None,
     })
 }
 
@@ -1052,6 +1248,10 @@ fn parse_gdbus_int64(raw: &str) -> Option<i64> {
 }
 
 pub fn send_media_command(cmd: MediaCommand) {
+    if super::mpris_linux::send_command_dbus(cmd) {
+        return;
+    }
+
     let pc_args: Vec<String> = match cmd {
         MediaCommand::PlayPause => vec!["play-pause".into()],
         MediaCommand::Next => vec!["next".into()],
@@ -1067,7 +1267,12 @@ pub fn send_media_command(cmd: MediaCommand) {
             vec!["position".into(), format!("{:.2}", secs.max(0.0))]
         }
     };
-    if let Ok(status) = Command::new("playerctl").args(&pc_args).status() {
+    let mut playerctl = Command::new("playerctl");
+    // Act on the player whose track is shown, not whichever player playerctl picks first.
+    if let Some(instance) = SHOWN_PLAYER.lock().ok().and_then(|p| p.clone()) {
+        playerctl.arg("--player").arg(instance);
+    }
+    if let Ok(status) = playerctl.args(&pc_args).status() {
         if status.success() {
             return;
         }
@@ -1099,6 +1304,8 @@ pub fn send_media_command(cmd: MediaCommand) {
                         "/org/mpris/MediaPlayer2",
                         "--method",
                         "org.mpris.MediaPlayer2.Player.Seek",
+                        // `--` keeps a negative offset from being parsed as an option.
+                        "--",
                         &format!("{}", offset_us),
                     ])
                     .status();
@@ -1120,8 +1327,11 @@ pub fn send_media_command(cmd: MediaCommand) {
                     ])
                     .output()
                     .ok()
-                    .and_then(|o| parse_gdbus_int64(&String::from_utf8_lossy(&o.stdout)))
-                    .unwrap_or(0);
+                    .and_then(|o| parse_gdbus_int64(&String::from_utf8_lossy(&o.stdout)));
+                // Seek is relative; without the current position we cannot land on the target.
+                let Some(cur_pos_us) = cur_pos_us else {
+                    return;
+                };
                 let delta_us = target_us - cur_pos_us;
                 let _ = Command::new("gdbus")
                     .args([
@@ -1133,6 +1343,7 @@ pub fn send_media_command(cmd: MediaCommand) {
                         "/org/mpris/MediaPlayer2",
                         "--method",
                         "org.mpris.MediaPlayer2.Player.Seek",
+                        "--",
                         &format!("{}", delta_us),
                     ])
                     .status();
@@ -1158,7 +1369,26 @@ pub fn send_media_command(cmd: MediaCommand) {
     }
 }
 
+/// Whether WirePlumber's default source is a real input device. Without a microphone,
+/// `@DEFAULT_AUDIO_SOURCE@` resolves to the speakers, so muting it would silence them.
+fn wpctl_source_is_input() -> Option<bool> {
+    let text = command_text("wpctl", &["inspect", "@DEFAULT_AUDIO_SOURCE@"])?;
+    Some(is_input_node(&text))
+}
+
+fn is_input_node(inspect: &str) -> bool {
+    inspect
+        .lines()
+        .find_map(|l| l.split_once("media.class = "))
+        .is_some_and(|(_, class)| class.trim().trim_matches('"').starts_with("Audio/Source"))
+}
+
 pub fn toggle_mic_mute() -> Option<bool> {
+    match wpctl_source_is_input() {
+        Some(false) => return None,
+        Some(true) => {}
+        None => return toggle_mic_mute_pactl(),
+    }
     if Command::new("wpctl")
         .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
         .status()
@@ -1166,6 +1396,13 @@ pub fn toggle_mic_mute() -> Option<bool> {
         .unwrap_or(false)
     {
         return get_mic_muted();
+    }
+    toggle_mic_mute_pactl()
+}
+
+fn toggle_mic_mute_pactl() -> Option<bool> {
+    if pactl_source_is_monitor() {
+        return None;
     }
     if Command::new("pactl")
         .args(["set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
@@ -1178,7 +1415,15 @@ pub fn toggle_mic_mute() -> Option<bool> {
     None
 }
 
+/// PulseAudio falls back to the speakers' monitor when no microphone exists.
+fn pactl_source_is_monitor() -> bool {
+    command_text("pactl", &["get-default-source"]).is_some_and(|s| s.trim().ends_with(".monitor"))
+}
+
 pub fn get_mic_muted() -> Option<bool> {
+    if wpctl_source_is_input() == Some(false) {
+        return None;
+    }
     if let Ok(out) = Command::new("wpctl")
         .args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
         .output()
@@ -1187,6 +1432,9 @@ pub fn get_mic_muted() -> Option<bool> {
             let s = String::from_utf8_lossy(&out.stdout);
             return Some(s.contains("[MUTED]"));
         }
+    }
+    if pactl_source_is_monitor() {
+        return None;
     }
     if let Ok(out) = Command::new("pactl")
         .args(["get-source-mute", "@DEFAULT_SOURCE@"])
@@ -1200,32 +1448,99 @@ pub fn get_mic_muted() -> Option<bool> {
     None
 }
 
+/// Each step matches one Windows volume key press (2%), capped at five presses.
 pub fn adjust_volume(steps: i32) {
     if steps == 0 {
         return;
     }
-    let pct = (steps.unsigned_abs() * 5).clamp(2, 20);
-    let wp_arg = if steps > 0 {
-        format!("{}%+", pct)
-    } else {
-        format!("{}%-", pct)
-    };
+    let pct = steps.unsigned_abs().min(5) * 2;
+    let sign = if steps > 0 { '+' } else { '-' };
     if Command::new("wpctl")
-        .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &wp_arg])
+        .args([
+            "set-volume",
+            "-l",
+            "1.0",
+            "@DEFAULT_AUDIO_SINK@",
+            &format!("{pct}%{sign}"),
+        ])
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
     {
         return;
     }
-    let pa_arg = if steps > 0 {
-        format!("+{}%", pct)
-    } else {
-        format!("-{}%", pct)
-    };
     let _ = Command::new("pactl")
-        .args(["set-sink-volume", "@DEFAULT_SINK@", &pa_arg])
+        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{sign}{pct}%")])
         .status();
+}
+
+fn command_ok(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn command_text(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Parses `wpctl get-volume` output such as `Volume: 0.35 [MUTED]`.
+fn parse_wpctl_volume(text: &str) -> Option<(u8, bool)> {
+    let value: f32 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some((
+        (value * 100.0).round().clamp(0.0, 100.0) as u8,
+        text.contains("[MUTED]"),
+    ))
+}
+
+/// Parses the first percentage in `pactl get-sink-volume` output.
+fn parse_pactl_percent(text: &str) -> Option<u8> {
+    text.split_whitespace()
+        .find_map(|t| t.strip_suffix('%')?.parse::<u32>().ok())
+        .map(|v| v.min(100) as u8)
+}
+
+/// Reads the default speaker volume and mute state, optionally setting the
+/// level or toggling mute first. Mirrors the Windows endpoint helper.
+pub fn speaker_volume(set: Option<u8>, toggle: bool) -> Option<(u8, bool)> {
+    const WP: &str = "@DEFAULT_AUDIO_SINK@";
+    if let Some(now) = command_text("wpctl", &["get-volume", WP]).and_then(|t| parse_wpctl_volume(&t)) {
+        if let Some(pct) = set {
+            let level = format!("{}%", pct.min(100));
+            command_ok("wpctl", &["set-volume", WP, &level]).then_some(())?;
+        }
+        if toggle {
+            command_ok("wpctl", &["set-mute", WP, "toggle"]).then_some(())?;
+        }
+        return if set.is_some() || toggle {
+            command_text("wpctl", &["get-volume", WP]).and_then(|t| parse_wpctl_volume(&t))
+        } else {
+            Some(now)
+        };
+    }
+    const PA: &str = "@DEFAULT_SINK@";
+    if let Some(pct) = set {
+        let level = format!("{}%", pct.min(100));
+        command_ok("pactl", &["set-sink-volume", PA, &level]).then_some(())?;
+    }
+    if toggle {
+        command_ok("pactl", &["set-sink-mute", PA, "toggle"]).then_some(())?;
+    }
+    let volume = parse_pactl_percent(&command_text("pactl", &["get-sink-volume", PA])?)?;
+    let muted = command_text("pactl", &["get-sink-mute", PA])?
+        .to_lowercase()
+        .contains("yes");
+    Some((volume, muted))
 }
 
 pub fn query_gpu_telemetry() -> GpuTelemetry {
@@ -1238,8 +1553,10 @@ pub fn query_gpu_telemetry() -> GpuTelemetry {
         .output()
     {
         if out.status.success() {
-            let line = String::from_utf8_lossy(&out.stdout);
-            let parts: Vec<&str> = line.trim().split(',').map(|s| s.trim()).collect();
+            let text = String::from_utf8_lossy(&out.stdout);
+            // One line per GPU; report the first.
+            let line = text.lines().next().unwrap_or("");
+            let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
             if parts.len() >= 5 {
                 return GpuTelemetry {
                     name: parts[0].to_string(),
@@ -1322,95 +1639,121 @@ fn detect_linux_gpu_name() -> Option<String> {
 }
 
 pub fn read_clipboard_files() -> Vec<PathBuf> {
-    let out = Command::new("xclip")
-        .args(["-o", "-selection", "clipboard", "-t", "text/uri-list"])
-        .output()
-        .or_else(|_| {
-            Command::new("wl-paste")
-                .args(["-t", "text/uri-list"])
-                .output()
-        });
-
-    let Ok(out) = out else {
+    // Try xclip, then wl-paste when xclip is missing or has no file list.
+    let out = [
+        ("xclip", &["-o", "-selection", "clipboard", "-t", "text/uri-list"][..]),
+        ("wl-paste", &["--no-newline", "-t", "text/uri-list"][..]),
+    ]
+    .into_iter()
+    .find_map(|(cmd, args)| {
+        Command::new(cmd)
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    });
+    let Some(out) = out else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
 
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut paths = Vec::new();
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(stripped) = t.strip_prefix("file://") {
-            let decoded = urlencoding::decode(stripped)
-                .map(|c| c.into_owned())
-                .unwrap_or_else(|_| stripped.to_string());
-            let pb = PathBuf::from(decoded);
-            if pb.exists() {
-                paths.push(pb);
-            }
-        }
-    }
-    paths
+    parse_uri_list(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect()
 }
 
-pub fn launch_app(command: &str, args: &[String]) -> Result<(), String> {
-    Command::new(command)
-        .args(args)
+/// Parses a `text/uri-list` (RFC 2483): skips comments and accepts `file:///` and `file://localhost/`.
+fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("file://"))
+        .filter_map(|rest| rest.strip_prefix("localhost").or(Some(rest)).filter(|p| p.starts_with('/')))
+        .map(|path| {
+            urlencoding::decode(path).map_or_else(|_| PathBuf::from(path), |p| PathBuf::from(p.as_ref()))
+        })
+        .collect()
+}
+
+/// Starts a program without waiting for it, and reaps it when it exits so it
+/// does not linger as a zombie process while Skar runs.
+fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .spawn()?;
+    let _ = thread::Builder::new()
+        .name("skar-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
+pub fn launch_app(command: &str, args: &[String]) -> Result<(), String> {
+    spawn_detached(Command::new(command).args(args))
         .map_err(|e| format!("Failed to launch {}: {}", command, e))
 }
 
 pub fn open_path_or_url(target: &str) {
-    let _ = Command::new("xdg-open")
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = spawn_detached(Command::new("xdg-open").arg(target));
 }
 
 pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
     match action {
         SystemAction::OpenStartMenu => {
             // Try xdotool Super_L, or fallback to common Linux app launchers
-            if Command::new("xdotool").args(["key", "Super_L"]).status().is_ok() {
+            if command_ok("xdotool", &["key", "Super_L"]) {
                 return Ok("Opened App Menu".into());
             }
             for cmd in ["rofi", "ulauncher-toggle", "xfce4-popup-whiskermenu"] {
-                if Command::new(cmd).spawn().is_ok() {
+                if spawn_detached(&mut Command::new(cmd)).is_ok() {
                     return Ok(format!("Launched {}", cmd));
                 }
             }
             Err("Install xdotool or configure a launcher".into())
         }
         SystemAction::ShowDesktop => {
-            let _ = Command::new("wmctrl").args(["-k", "on"]).spawn();
-            Ok("Show Desktop triggered".into())
+            if command_ok("wmctrl", &["-k", "on"]) || command_ok("xdotool", &["key", "super+d"]) {
+                Ok("Show Desktop triggered".into())
+            } else {
+                Err("Install wmctrl or xdotool to show the desktop".into())
+            }
         }
         SystemAction::OpenTaskManager => {
-            for cmd in ["gnome-system-monitor", "xfce4-taskmanager", "ksysguard", "htop"] {
-                if Command::new(cmd).spawn().is_ok() {
+            for cmd in [
+                "gnome-system-monitor",
+                "plasma-systemmonitor",
+                "xfce4-taskmanager",
+                "mate-system-monitor",
+                "lxtask",
+                "ksysguard",
+            ] {
+                if spawn_detached(&mut Command::new(cmd)).is_ok() {
                     return Ok(format!("Opened {}", cmd));
                 }
             }
             Err("No system monitor found".into())
         }
         SystemAction::LockScreen => {
-            let _ = Command::new("loginctl")
-                .arg("lock-session")
-                .spawn()
-                .or_else(|_| Command::new("xdg-screensaver").arg("lock").spawn());
-            Ok("Locking screen...".into())
+            if command_ok("loginctl", &["lock-session"]) || command_ok("xdg-screensaver", &["lock"]) {
+                Ok("Locking screen...".into())
+            } else {
+                Err("Could not lock the screen".into())
+            }
         }
         SystemAction::OpenSystemSettings => {
-            for cmd in ["gnome-control-center", "cinnamon-settings", "systemsettings5", "xfce4-settings-manager"] {
-                if Command::new(cmd).spawn().is_ok() {
+            for cmd in [
+                "gnome-control-center",
+                "systemsettings",
+                "systemsettings5",
+                "cinnamon-settings",
+                "xfce4-settings-manager",
+                "mate-control-center",
+            ] {
+                if spawn_detached(&mut Command::new(cmd)).is_ok() {
                     return Ok(format!("Opened {}", cmd));
                 }
             }
@@ -1485,7 +1828,7 @@ pub(crate) fn function_key_down(key: u8) -> bool {
         let symbol = 0xffbd + u32::from(key); // XK_F1 through XK_F12
         Some(
             map.keysyms
-                .chunks(map.keysyms_per_keycode as usize)
+                .chunks(map.keysyms_per_keycode.max(1) as usize)
                 .enumerate()
                 .any(|(i, syms)| {
                     let code = i + first as usize;
@@ -1549,6 +1892,42 @@ pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_real_microphones() {
+        assert!(is_input_node("id 52\n  * media.class = \"Audio/Source\"\n"));
+        assert!(!is_input_node("id 45\n  * media.class = \"Audio/Sink\"\n"));
+        assert!(!is_input_node(""));
+    }
+
+    #[test]
+    fn parses_uri_lists_with_localhost_and_comments() {
+        let list = "# copied by a file manager\r\nfile:///home/me/a%20b.txt\r\nfile://localhost/tmp/c.png\r\nfile://otherhost/x\r\n";
+        assert_eq!(
+            parse_uri_list(list),
+            vec![PathBuf::from("/home/me/a b.txt"), PathBuf::from("/tmp/c.png")]
+        );
+    }
+
+    #[test]
+    fn titles_untagged_files_from_url() {
+        assert_eq!(
+            title_from_url("file:///home/me/Music/My%20Song.flac").as_deref(),
+            Some("My Song")
+        );
+        assert_eq!(title_from_url("https://example.com/a.mp3"), None);
+    }
+
+    #[test]
+    fn parses_speaker_volume() {
+        assert_eq!(parse_wpctl_volume("Volume: 0.35\n"), Some((35, false)));
+        assert_eq!(parse_wpctl_volume("Volume: 1.00 [MUTED]\n"), Some((100, true)));
+        assert_eq!(parse_wpctl_volume("garbage"), None);
+        assert_eq!(
+            parse_pactl_percent("Volume: front-left: 22938 /  35% / -27.36 dB,   front-right: 22938 /  35%"),
+            Some(35)
+        );
+    }
 
     #[test]
     fn parses_gdbus_int64_without_capturing_64_prefix() {

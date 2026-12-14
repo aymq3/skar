@@ -27,7 +27,8 @@ pub fn spawn_focus_service(state: AppStateHandle) {
                             let mins = match next_phase {
                                 FocusPhase::LongBreak => st.config.focus_long_break_mins,
                                 _ => st.config.focus_short_break_mins,
-                            };
+                            }
+                            .max(1);
                             st.focus.phase = next_phase;
                             st.focus.total_secs = mins.max(1) * 60;
                             st.focus.remaining_secs = st.focus.total_secs;

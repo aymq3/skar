@@ -2,6 +2,9 @@
 mod calc;
 #[cfg(windows)]
 pub mod desktop;
+#[cfg(target_os = "linux")]
+#[path = "desktop_linux.rs"]
+pub mod desktop;
 pub mod menu;
 
 use chrono::Local;
@@ -32,11 +35,11 @@ use Source::*;
 pub const SOURCES: &[(Source, &str, &str)] = &[
     (Apps, "Applications", "Launch"),
     (Files, "Files", "Open"),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     (Windows, "Windows", "Switch"),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     (Tabs, "Browser tabs", "Switch"),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     (Workspaces, "Virtual desktops", "Switch"),
     (Clipboard, "Clipboard", "Copy"),
     (Snippets, "Snippets", "Copy"),
@@ -47,7 +50,7 @@ pub const SOURCES: &[(Source, &str, &str)] = &[
     (System, "System", "Open"),
     (Links, "Quicklinks", "Open"),
     (Scripts, "Script commands", "Run"),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     (Dictation, "Dictation", "Start"),
     (Chat, "Local AI chat", "Ask"),
 ];
@@ -93,13 +96,21 @@ pub struct Preferences {
     pub script_dir: String,
     pub paste: bool,
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub const SHORTCUTS: &[&str] = &[
     "Off",
     "Ctrl + Alt + Space",
     "Alt + Space",
     "Ctrl + Shift + Space",
     "Ctrl + Alt + K",
+];
+#[cfg(any(windows, target_os = "linux"))]
+pub const CAPTURE_SHORTCUTS: &[&str] = &[
+    "Off",
+    "Print Screen",
+    "Shift + Print Screen",
+    "Ctrl + Alt + S",
+    "Super + Shift + S",
 ];
 impl Default for Preferences {
     fn default() -> Self {
@@ -256,6 +267,11 @@ fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
             title
         } else if source == Files {
             name
+        } else if source == Apps && ext == "desktop" {
+            match desktop_entry_name(&path) {
+                Some(title) => title,
+                None => continue,
+            }
         } else {
             path.file_stem()
                 .unwrap_or_default()
@@ -264,6 +280,40 @@ fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
         };
         items.push(Item { source, name, path });
     }
+}
+
+/// Display name of a launchable freedesktop entry, or `None` for hidden entries.
+fn desktop_entry_name(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_desktop_entry(&text)
+}
+
+fn parse_desktop_entry(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    let mut name = None;
+    let mut kind_ok = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            if in_entry {
+                break;
+            }
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match (key.trim(), value.trim()) {
+            ("NoDisplay" | "Hidden", "true") => return None,
+            ("Type", kind) => kind_ok = kind == "Application",
+            ("Name", v) if !v.is_empty() => name = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    name.filter(|_| kind_ok)
 }
 
 fn script_title(header: &str) -> Option<String> {
@@ -363,9 +413,18 @@ pub fn index(p: &Preferences, source: Source) -> Vec<Item> {
             } else {
                 "fonts"
             };
-            roots.push(Path::new("/usr/share").join(subdir));
+            // User entries first so they win over same-named system entries.
             if let Some(dir) = dirs::data_local_dir() {
                 roots.push(dir.join(subdir));
+                if source == Apps {
+                    roots.push(dir.join("flatpak/exports/share/applications"));
+                }
+            }
+            roots.push(Path::new("/usr/local/share").join(subdir));
+            roots.push(Path::new("/usr/share").join(subdir));
+            if source == Apps {
+                roots.push("/var/lib/flatpak/exports/share/applications".into());
+                roots.push("/var/lib/snapd/desktop/applications".into());
             }
         }
         _ => {}
@@ -382,6 +441,11 @@ pub fn index(p: &Preferences, source: Source) -> Vec<Item> {
             },
             &mut items,
         );
+    }
+    // A user .desktop file overrides the system one with the same file name.
+    if source == Apps {
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|i| seen.insert(i.path.file_name().map(|f| f.to_os_string())));
     }
     items.sort_by_cached_key(|v| v.name.to_lowercase());
     items.dedup_by(|a, b| a.path == b.path);
@@ -464,6 +528,14 @@ pub fn chat(model: &str, history: &[(String, String)]) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_desktop_entries() {
+        let entry = "[Desktop Entry]\nType=Application\nName=Firefox Web Browser\nName[de]=Firefox\n[Desktop Action new]\nName=New Window\n";
+        assert_eq!(parse_desktop_entry(entry).as_deref(), Some("Firefox Web Browser"));
+        assert_eq!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=X\nNoDisplay=true"), None);
+        assert_eq!(parse_desktop_entry("[Desktop Entry]\nType=Link\nName=X"), None);
+    }
+
     #[test]
     fn matching_and_templates() {
         assert!(score("Visual Studio Code", "vsc", true).is_some());

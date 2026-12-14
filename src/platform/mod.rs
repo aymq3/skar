@@ -5,11 +5,20 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 #[cfg(target_os = "linux")]
+pub mod controls_linux;
+#[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod mpris_linux;
+#[cfg(target_os = "linux")]
+pub mod notify_linux;
 mod browser;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]
+pub mod feedback;
+#[cfg(target_os = "linux")]
+#[path = "feedback_linux.rs"]
 pub mod feedback;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,6 +50,8 @@ pub struct MediaInfo {
     pub duration_secs: f64,
     #[allow(dead_code)]
     pub art_url: Option<String>,
+    #[allow(dead_code)]
+    pub desktop_entry: Option<String>,
 }
 
 impl MediaInfo {
@@ -102,7 +113,7 @@ impl MediaInfo {
                 "plex",
                 "jellyfin",
                 "hulu",
-                "max",
+                "max.com",
                 "hbo",
                 "peacock",
             ]
@@ -155,7 +166,22 @@ pub enum MediaCommand {
     SeekTo(f64),
 }
 
+/// Tells the user once that another app already owns the Ctrl+Alt+M mic shortcut.
+pub(crate) fn mic_shortcut_unavailable(tx: &Sender<PlatformEvent>) {
+    let _ = tx.send(PlatformEvent::NotificationReceived(NotificationEntry {
+        id: 9_999,
+        app_name: "Skar".into(),
+        title: "Ctrl+Alt+M is taken".into(),
+        body: "Another app uses this shortcut. Toggle the mic from the HUD's mic button or the tray menu."
+            .into(),
+        timestamp: Local::now(),
+        is_urgent: false,
+        ..Default::default()
+    }));
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NotificationEntry {
     pub id: u64,
     pub app_name: String,
@@ -163,6 +189,28 @@ pub struct NotificationEntry {
     pub body: String,
     pub timestamp: DateTime<Local>,
     pub is_urgent: bool,
+    pub desktop_entry: Option<String>,
+    #[serde(skip)]
+    pub icon_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub app_icon: String,
+    pub replaces_key: Option<String>,
+}
+
+impl Default for NotificationEntry {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            app_name: String::new(),
+            title: String::new(),
+            body: String::new(),
+            timestamp: Local::now(),
+            is_urgent: false,
+            desktop_entry: None,
+            icon_rgba: None,
+            app_icon: String::new(),
+            replaces_key: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -181,13 +229,19 @@ pub struct GpuTelemetry {
     pub vram_total_mb: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorGeometry {
     pub x: i32,
     pub y: i32,
     pub width: i32,
-    #[allow(dead_code)]
     pub height: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub geometry: MonitorGeometry,
+    pub primary: bool,
 }
 
 impl Default for MonitorGeometry {
@@ -211,6 +265,7 @@ pub enum SystemAction {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum PlatformEvent {
     GlobalMicMuteTriggered,
     NotificationReceived(NotificationEntry),
@@ -218,8 +273,63 @@ pub enum PlatformEvent {
     TrayToggleShape,
     TrayCycleTheme,
     TrayToggleMicMute,
+    TrayCaptureScreen,
     TrayOpenSettings,
     TrayQuit,
+}
+
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::list_monitors()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::list_monitors()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        vec![MonitorInfo {
+            name: "Default".to_owned(),
+            geometry: MonitorGeometry::default(),
+            primary: true,
+        }]
+    }
+}
+
+pub fn pick_monitor(
+    mode: &crate::config::DisplayMode,
+    monitors: &[MonitorInfo],
+    cursor: Option<(i32, i32)>,
+) -> MonitorGeometry {
+    use crate::config::DisplayMode;
+
+    let primary_or_first = || {
+        monitors
+            .iter()
+            .find(|m| m.primary)
+            .or_else(|| monitors.first())
+            .map(|m| m.geometry)
+            .unwrap_or_default()
+    };
+
+    match mode {
+        DisplayMode::Primary => primary_or_first(),
+        DisplayMode::Named(name) => monitors
+            .iter()
+            .find(|m| m.name == *name)
+            .map(|m| m.geometry)
+            .unwrap_or_else(primary_or_first),
+        DisplayMode::FollowCursor => cursor
+            .and_then(|(cx, cy)| {
+                monitors.iter().find(|m| {
+                    let g = m.geometry;
+                    cx >= g.x && cx < g.x + g.width && cy >= g.y && cy < g.y + g.height
+                })
+            })
+            .map(|m| m.geometry)
+            .unwrap_or_else(primary_or_first),
+    }
 }
 
 pub fn get_primary_monitor() -> MonitorGeometry {
@@ -355,6 +465,40 @@ pub fn query_battery_info() -> BatteryInfo {
     }
 }
 
+static MEDIA_PLAYER_FILTER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Updates the list of player names (case-insensitive) hidden from media queries.
+pub fn set_media_filter(filter: Vec<String>) {
+    if let Ok(mut guard) = MEDIA_PLAYER_FILTER.lock() {
+        *guard = filter;
+    }
+}
+
+/// Returns `true` if `player_name` matches any entry in the active media filter.
+/// Windows does not filter players yet, so only Linux calls this.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn is_media_player_filtered(player_name: &str) -> bool {
+    let needle = player_name.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    MEDIA_PLAYER_FILTER
+        .lock()
+        .map(|list| list.iter().any(|f| f.trim().eq_ignore_ascii_case(needle)))
+        .unwrap_or(false)
+}
+
+pub fn wait_for_media_change(timeout: std::time::Duration) {
+    #[cfg(target_os = "linux")]
+    {
+        linux::wait_for_media_change(timeout);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::thread::sleep(timeout);
+    }
+}
+
 pub fn query_media_info() -> MediaInfo {
     #[cfg(target_os = "linux")]
     {
@@ -443,6 +587,188 @@ pub fn adjust_volume(steps: i32) {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = steps;
+    }
+}
+
+/// Current speaker volume and mute state, after optionally setting the level or toggling mute.
+pub fn speaker_volume(set: Option<u8>, toggle: bool) -> Option<(u8, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::speaker_volume(set, toggle)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::speaker_volume(set, toggle)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (set, toggle);
+        None
+    }
+}
+
+#[allow(dead_code)]
+pub fn watch_volume_events(on_event: impl FnMut()) {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::watch_volume_events(on_event);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut on_event = on_event;
+        // TODO(windows): use IMMNotificationClient / IAudioEndpointVolumeCallback instead of 2 s polling.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            on_event();
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn list_audio_outputs() -> Vec<crate::state::AudioOutput> {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::list_audio_outputs()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): enumerate audio render endpoints via IMMDeviceEnumerator.
+        Vec::new()
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_default_audio_output(id: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::set_default_audio_output(id)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        // TODO(windows): switch default audio endpoint via IPolicyConfig.
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn read_brightness() -> Option<u8> {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::read_brightness()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): query monitor brightness via WmiMonitorBrightness / DXVA2.
+        None
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_brightness(pct: u8) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::set_brightness(pct)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pct;
+        // TODO(windows): set monitor brightness via WmiMonitorBrightnessMethods / DXVA2.
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn read_wifi() -> (bool, Option<String>) {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::read_wifi()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): query Wi-Fi radio and SSID via Wlanapi.
+        (false, None)
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_wifi(enabled: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::set_wifi(enabled)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = enabled;
+        // TODO(windows): toggle Wi-Fi radio via WinRT Radio / Wlanapi.
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn read_bluetooth() -> (bool, Vec<crate::state::BluetoothDevice>) {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::read_bluetooth()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): query Bluetooth radio & connected devices via WinRT / BluetoothAPIs.
+        (false, Vec::new())
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_bluetooth(powered: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::set_bluetooth(powered)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = powered;
+        // TODO(windows): toggle Bluetooth radio via WinRT Radio.
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn turn_screen_off() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::turn_screen_off()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): SendMessage HWND_BROADCAST WM_SYSCOMMAND SC_MONITORPOWER 2.
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn read_dark_mode() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::read_dark_mode()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO(windows): read AppsUseLightTheme from HKCU Personalize.
+        None
+    }
+}
+
+#[allow(dead_code)]
+pub fn set_dark_mode(dark: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        controls_linux::set_dark_mode(dark)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dark;
+        // TODO(windows): update AppsUseLightTheme / SystemUsesLightTheme in registry.
+        false
     }
 }
 
@@ -551,5 +877,146 @@ pub fn install_app_menu_shortcut() -> Result<String, String> {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Err("Unsupported platform".into())
+    }
+}
+
+/// Returns `true` when running inside a Wayland session (detected once per process).
+pub fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static IS_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_WAYLAND.get_or_init(|| {
+            let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+            let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+            detect_wayland_session(session_type.as_deref(), wayland_display.as_deref())
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn detect_wayland_session(session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
+    if let Some(session) = session_type.map(str::trim).filter(|s| !s.is_empty()) {
+        return session.eq_ignore_ascii_case("wayland");
+    }
+    wayland_display.is_some_and(|d| !d.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DisplayMode;
+
+    fn sample_monitors() -> Vec<MonitorInfo> {
+        vec![
+            MonitorInfo {
+                name: "DP-1".to_owned(),
+                geometry: MonitorGeometry {
+                    x: -1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                primary: false,
+            },
+            MonitorInfo {
+                name: "eDP-1".to_owned(),
+                geometry: MonitorGeometry {
+                    x: 0,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                },
+                primary: true,
+            },
+            MonitorInfo {
+                name: "HDMI-1".to_owned(),
+                geometry: MonitorGeometry {
+                    x: 2560,
+                    y: 180,
+                    width: 1920,
+                    height: 1080,
+                },
+                primary: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn pick_monitor_primary_and_fallback() {
+        let monitors = sample_monitors();
+        assert_eq!(
+            pick_monitor(&DisplayMode::Primary, &monitors, None),
+            monitors[1].geometry
+        );
+
+        let no_primary: Vec<MonitorInfo> = monitors
+            .iter()
+            .map(|m| MonitorInfo {
+                primary: false,
+                ..m.clone()
+            })
+            .collect();
+        assert_eq!(
+            pick_monitor(&DisplayMode::Primary, &no_primary, None),
+            no_primary[0].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::Primary, &[], None),
+            MonitorGeometry::default()
+        );
+    }
+
+    #[test]
+    fn pick_monitor_named_connected_and_disconnected() {
+        let monitors = sample_monitors();
+        assert_eq!(
+            pick_monitor(&DisplayMode::Named("HDMI-1".to_owned()), &monitors, None),
+            monitors[2].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::Named("DP-9".to_owned()), &monitors, None),
+            monitors[1].geometry
+        );
+    }
+
+    #[test]
+    fn pick_monitor_follow_cursor() {
+        let monitors = sample_monitors();
+        assert_eq!(
+            pick_monitor(&DisplayMode::FollowCursor, &monitors, Some((-500, 400))),
+            monitors[0].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::FollowCursor, &monitors, Some((0, 0))),
+            monitors[1].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::FollowCursor, &monitors, Some((2560, 500))),
+            monitors[2].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::FollowCursor, &monitors, Some((9000, 9000))),
+            monitors[1].geometry
+        );
+        assert_eq!(
+            pick_monitor(&DisplayMode::FollowCursor, &monitors, None),
+            monitors[1].geometry
+        );
+    }
+
+    #[test]
+    fn wayland_session_detection_prefers_xdg_session_type() {
+        assert!(detect_wayland_session(Some("wayland"), None));
+        assert!(detect_wayland_session(Some("Wayland"), Some("wayland-0")));
+        assert!(!detect_wayland_session(Some("x11"), Some("wayland-0")));
+        assert!(!detect_wayland_session(Some("x11"), None));
+        assert!(detect_wayland_session(None, Some("wayland-0")));
+        assert!(detect_wayland_session(Some(""), Some("wayland-0")));
+        assert!(!detect_wayland_session(None, None));
+        assert!(!detect_wayland_session(None, Some("")));
     }
 }

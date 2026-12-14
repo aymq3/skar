@@ -9,7 +9,7 @@ use crate::state::AppStateHandle;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpListener;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -218,21 +218,27 @@ fn spawn_extension_bridge() {
         .name("downloads-bridge".into())
         .spawn(move || {
             let Ok(listener) = TcpListener::bind(BRIDGE_ADDR) else {
+                super::queue_notice(
+                    "Downloads Bridge unavailable",
+                    "Port 47629 is in use by another app.",
+                );
                 return;
             };
             for mut stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                let mut buf = [0u8; 8192];
-                let Ok(n) = stream.read(&mut buf) else {
+                let Some((req, body)) = super::read_http_request(&mut stream, 256 * 1024) else {
                     continue;
                 };
-                if n == 0 {
-                    continue;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let body = body.as_str();
                 if req.starts_with("POST /downloads") {
-                    if let Ok(payloads) = serde_json::from_str::<Vec<ExtDownloadPayload>>(body) {
+                    let Ok(payloads) = serde_json::from_str::<Vec<ExtDownloadPayload>>(body) else {
+                        // Keep queued pause/resume/cancel commands for the next valid report.
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n",
+                        );
+                        continue;
+                    };
+                    {
                         if let Ok(mut b) = bridge().lock() {
                             b.ext_items = payloads
                                 .into_iter()
@@ -241,8 +247,8 @@ fn spawn_extension_bridge() {
                                     filename: Path::new(&p.filename)
                                         .file_name()
                                         .map(|f| f.to_string_lossy().into_owned())
-                                        .unwrap_or(p.filename),
-                                    path: PathBuf::from(&downloads_dir()),
+                                        .unwrap_or_else(|| p.filename.clone()),
+                                    path: resolve_download_path(&p.filename, &downloads_dir()),
                                     size_bytes: p.bytes_received,
                                     total_bytes: p.total_bytes.filter(|&t| t > 0),
                                     speed_bps: p.speed_bps.unwrap_or(0),
@@ -277,6 +283,16 @@ fn spawn_extension_bridge() {
             }
         })
         .ok();
+}
+
+/// Browsers report either an absolute path or a name relative to the Downloads folder.
+fn resolve_download_path(reported: &str, dir: &Path) -> PathBuf {
+    let reported = PathBuf::from(reported);
+    if reported.is_absolute() {
+        reported
+    } else {
+        dir.join(reported)
+    }
 }
 
 /// Scans `dir` for ONLY currently in-progress browser downloads (no completed files).
@@ -351,6 +367,20 @@ pub fn strip_temp_extension(filename: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_browser_paths_join_the_downloads_folder() {
+        let dir = Path::new("/home/me/Downloads");
+        assert_eq!(
+            resolve_download_path("movie.mkv", dir),
+            dir.join("movie.mkv")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            resolve_download_path("/tmp/a.zip", dir),
+            PathBuf::from("/tmp/a.zip")
+        );
+    }
 
     #[test]
     fn detects_only_active_downloads_and_strips_temp_extensions() {

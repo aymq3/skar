@@ -1,6 +1,6 @@
 use crate::config::{
-    EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette, ThemeKind,
-    WidgetKind,
+    DisplayMode, EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette,
+    ThemeKind, WidgetKind,
 };
 use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::{access, widgets};
@@ -89,9 +89,82 @@ struct SettingMeta {
 static SEARCH_INDEX: &[SettingMeta] = &[
     SettingMeta {
         id: "commands",
-        title: "Command Palette",
+        title: "Open palette",
         section: SettingsSection::Commands,
         keywords: "command palette launcher hotkey search files apps clipboard snippets emoji calculator windows tabs desktops fonts audio volume scripts dictation ai chat ollama quicklinks",
+    },
+    SettingMeta {
+        id: "cmd_dense",
+        title: "Compact rows",
+        section: SettingsSection::Commands,
+        keywords: "command palette compact dense rows spacing",
+    },
+    SettingMeta {
+        id: "cmd_blur",
+        title: "Dismiss when focus changes",
+        section: SettingsSection::Commands,
+        keywords: "command palette close blur focus dismiss",
+    },
+    SettingMeta {
+        id: "cmd_math",
+        title: "Remember copied calculations",
+        section: SettingsSection::Commands,
+        keywords: "command palette calculator math history copied",
+    },
+    SettingMeta {
+        id: "cmd_fuzzy",
+        title: "Fuzzy matching",
+        section: SettingsSection::Commands,
+        keywords: "command palette fuzzy search matching initials",
+    },
+    SettingMeta {
+        id: "cmd_pause",
+        title: "Pause clipboard history",
+        section: SettingsSection::Commands,
+        keywords: "command palette clipboard history pause capture",
+    },
+    #[cfg(any(windows, target_os = "linux"))]
+    SettingMeta {
+        id: "cmd_paste",
+        title: "Paste into previous app",
+        section: SettingsSection::Commands,
+        keywords: "command palette paste snippets emoji clips dictation",
+    },
+    SettingMeta {
+        id: "cmd_rows",
+        title: "Visible results",
+        section: SettingsSection::Commands,
+        keywords: "command palette visible results rows count",
+    },
+    SettingMeta {
+        id: "cmd_volume",
+        title: "Volume key presses per step",
+        section: SettingsSection::Commands,
+        keywords: "command palette volume step audio",
+    },
+    SettingMeta {
+        id: "cmd_precision",
+        title: "Calculator decimal places",
+        section: SettingsSection::Commands,
+        keywords: "command palette calculator precision decimal places",
+    },
+    SettingMeta {
+        id: "cmd_depth",
+        title: "Subfolder depth",
+        section: SettingsSection::Commands,
+        keywords: "command palette file search subfolder depth",
+    },
+    SettingMeta {
+        id: "cmd_clip_limit",
+        title: "Unpinned clipboard items",
+        section: SettingsSection::Commands,
+        keywords: "command palette clipboard limit items history",
+    },
+    SettingMeta {
+        id: "cmd_rootfiles",
+        title: "Show files in main search",
+        section: SettingsSection::Commands,
+        keywords: "command palette files root main search",
     },
     SettingMeta {
         id: "theme",
@@ -104,6 +177,18 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Pastel palette",
         section: SettingsSection::Appearance,
         keywords: "pastel palette lavender peach mint sky",
+    },
+    SettingMeta {
+        id: "glass_frost",
+        title: "Glass frost",
+        section: SettingsSection::Appearance,
+        keywords: "liquid glass frost blur intensity",
+    },
+    SettingMeta {
+        id: "glass_opacity",
+        title: "Glass tint opacity",
+        section: SettingsSection::Appearance,
+        keywords: "liquid glass tint opacity scrim density",
     },
     SettingMeta {
         id: "custom_colors",
@@ -130,6 +215,24 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "top margin offset spacing floating island",
     },
     SettingMeta {
+        id: "display_mode",
+        title: "Display",
+        section: SettingsSection::Appearance,
+        keywords: "display monitor screen primary follow cursor multi-monitor",
+    },
+    SettingMeta {
+        id: "idle_width",
+        title: "Idle width",
+        section: SettingsSection::Appearance,
+        keywords: "idle width collapsed bar size px",
+    },
+    SettingMeta {
+        id: "idle_height",
+        title: "Idle height",
+        section: SettingsSection::Appearance,
+        keywords: "idle height collapsed bar size px",
+    },
+    SettingMeta {
         id: "compact_left",
         title: "Left slot",
         section: SettingsSection::Appearance,
@@ -154,6 +257,24 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "hover expand interaction auto",
     },
     SettingMeta {
+        id: "open_on_click_only",
+        title: "Open on click only",
+        section: SettingsSection::Behavior,
+        keywords: "open click only hover disable expand",
+    },
+    SettingMeta {
+        id: "hover_delay_ms",
+        title: "Hover delay",
+        section: SettingsSection::Behavior,
+        keywords: "hover delay dwell ms milliseconds open expand",
+    },
+    SettingMeta {
+        id: "double_click_hides",
+        title: "Double-click to hide",
+        section: SettingsSection::Behavior,
+        keywords: "double click hide toggle hud tray",
+    },
+    SettingMeta {
         id: "pin_open",
         title: "Pin expanded",
         section: SettingsSection::Behavior,
@@ -165,21 +286,27 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         section: SettingsSection::Behavior,
         keywords: "motion animation transition fade accessibility",
     },
-    #[cfg(target_os = "windows")]
+    SettingMeta {
+        id: "osd_enabled",
+        title: "Volume & brightness OSD",
+        section: SettingsSection::Behavior,
+        keywords: "osd volume mute brightness indicator notch overlay",
+    },
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     SettingMeta {
         id: "alt_tab",
-        title: "Alt+Tab (WIP)",
+        title: "Alt+Tab switcher",
         section: SettingsSection::Behavior,
-        keywords: "windows task switcher alt tab ring fan flip 3d",
+        keywords: "windows task switcher alt tab ring fan flip 3d experimental wip",
     },
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     SettingMeta {
         id: "interface_sounds",
         title: "Interface sounds",
         section: SettingsSection::Behavior,
         keywords: "audio sound feedback click chime",
     },
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     SettingMeta {
         id: "controller_haptics",
         title: "Controller vibration",
@@ -197,6 +324,25 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Hold to hide",
         section: SettingsSection::Behavior,
         keywords: "always on top hide shortcut keybind hotkey F8 temporary",
+    },
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    SettingMeta {
+        id: "capture_shortcut",
+        title: "Screen capture shortcut",
+        section: SettingsSection::Behavior,
+        keywords: "screenshot capture print screen shortcut hotkey keybind",
+    },
+    SettingMeta {
+        id: "capture_save_without_asking",
+        title: "Save screenshots without asking",
+        section: SettingsSection::Behavior,
+        keywords: "screenshot capture save auto",
+    },
+    SettingMeta {
+        id: "capture_folder",
+        title: "Screenshot folder",
+        section: SettingsSection::Behavior,
+        keywords: "screenshot capture folder directory path",
     },
     SettingMeta {
         id: "browser_auto_hide",
@@ -241,6 +387,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "media now playing album art lyrics tab module",
     },
     SettingMeta {
+        id: "tab_controls",
+        title: "Controls",
+        section: SettingsSection::Tabs,
+        keywords: "controls volume brightness wifi bluetooth dark mode keep awake screen off tab module",
+    },
+    SettingMeta {
         id: "tab_shelf",
         title: "File Shelf",
         section: SettingsSection::Tabs,
@@ -282,13 +434,6 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         section: SettingsSection::Tabs,
         keywords: "notifications alerts os feed tab module",
     },
-    #[cfg(target_os = "windows")]
-    SettingMeta {
-        id: "tab_identify_song",
-        title: "Identify song",
-        section: SettingsSection::Tabs,
-        keywords: "identify song recognize music audd playback fingerprint tab module",
-    },
     SettingMeta {
         id: "weather_city",
         title: "Weather location",
@@ -324,6 +469,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Playing right slot",
         section: SettingsSection::MediaWeather,
         keywords: "playing right slot eq time date temp battery off visualizer",
+    },
+    SettingMeta {
+        id: "media_player_filter",
+        title: "Hidden players",
+        section: SettingsSection::MediaWeather,
+        keywords: "hidden players filter ignore mute block media app browser",
     },
     SettingMeta {
         id: "widget_layout",
@@ -395,14 +546,25 @@ pub struct SettingsWindowState {
     search_query: String,
     city_draft: String,
     city_initialized: bool,
+    position_initialized: bool,
     slider_dirty: bool,
     highlight_key: Option<(&'static str, Instant)>,
     reminder_title: String,
     reminder_interval: String,
     ping_draft: Option<String>,
+    capture_folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    wayland_banner_dismissed: bool,
+    monitors: Vec<platform::MonitorInfo>,
+    monitors_refreshed_at: Option<Instant>,
 }
 
+mod appearance;
+mod behavior;
 mod command_settings;
+mod media_weather;
+mod notifications;
+mod tabs;
+mod widgets_reminders;
 
 impl SettingsWindowState {
     pub fn open_commands(&mut self) {
@@ -424,7 +586,15 @@ impl SettingsWindowState {
         mon: crate::platform::MonitorGeometry,
     ) {
         if !self.open {
+            self.position_initialized = false;
             return;
+        }
+        if self
+            .monitors_refreshed_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+        {
+            self.monitors = platform::list_monitors();
+            self.monitors_refreshed_at = Some(Instant::now());
         }
 
         let viewport_id = ViewportId::from_hash_of("skar_settings_window");
@@ -434,7 +604,7 @@ impl SettingsWindowState {
         let pos_x = (mon.x as f32 / ppp) + ((mon.width as f32 / ppp) - win_w) * 0.5;
         let pos_y = (mon.y as f32 / ppp) + ((mon.height as f32 / ppp) - win_h) * 0.5;
         let (iw, ih, irgba) = crate::hud::icons::app_icon_rgba();
-        let builder = ViewportBuilder::default()
+        let mut builder = ViewportBuilder::default()
             .with_title("Skar Settings")
             .with_icon(std::sync::Arc::new(egui::IconData {
                 rgba: irgba,
@@ -443,10 +613,13 @@ impl SettingsWindowState {
             }))
             .with_inner_size([win_w, win_h])
             .with_min_inner_size([640.0, 440.0])
-            .with_position(Pos2::new(pos_x, pos_y))
             .with_decorations(false)
             .with_transparent(false)
             .with_resizable(true);
+        if !self.position_initialized {
+            builder = builder.with_position(Pos2::new(pos_x, pos_y));
+            self.position_initialized = true;
+        }
 
         let mut keep_open = true;
         ctx.show_viewport_immediate(viewport_id, builder, |vctx, _class| {
@@ -524,21 +697,32 @@ impl SettingsWindowState {
                                 .show(ui, |ui| {
                                     ui.set_max_width(ui.available_width().min(500.0));
                                     match section {
-                                        SettingsSection::Appearance => draw_appearance(
+                                        SettingsSection::Appearance => appearance::draw(
                                             ui,
                                             &mut st,
                                             &mut self.slider_dirty,
                                             &pal,
                                             highlight,
+                                            &self.monitors,
                                         ),
                                         SettingsSection::Behavior => {
-                                            draw_behavior(ui, &mut st, &pal, highlight);
+                                            behavior::draw(
+                                                ui,
+                                                &mut st,
+                                                &mut self.capture_folder_rx,
+                                                &mut self.slider_dirty,
+                                                &mut self.wayland_banner_dismissed,
+                                                &pal,
+                                                highlight,
+                                            );
                                         }
-                                        SettingsSection::Commands => self.commands.draw(ui,&mut st,&pal,highlight),
+                                        SettingsSection::Commands => {
+                                            self.commands.draw(ui, &mut st, &pal, highlight);
+                                        }
                                         SettingsSection::Tabs => {
-                                            draw_tabs(ui, &mut st, &pal, highlight);
+                                            tabs::draw(ui, &mut st, &pal, highlight);
                                         }
-                                        SettingsSection::MediaWeather => draw_media_weather(
+                                        SettingsSection::MediaWeather => media_weather::draw(
                                             ui,
                                             &mut st,
                                             state,
@@ -548,24 +732,18 @@ impl SettingsWindowState {
                                             highlight,
                                         ),
                                         SettingsSection::PerfFocus => {
-                                            draw_widget_settings(
+                                            widgets_reminders::draw(
                                                 ui,
                                                 &mut st,
                                                 &pal,
                                                 highlight,
                                                 &mut self.ping_draft,
-                                            );
-                                            draw_reminders(
-                                                ui,
-                                                &mut st,
-                                                &pal,
-                                                highlight,
                                                 &mut self.reminder_title,
                                                 &mut self.reminder_interval,
                                             );
                                         }
                                         SettingsSection::NotificationsShortcuts => {
-                                            draw_notifications(ui, &mut st, &pal, highlight);
+                                            notifications::draw(ui, &mut st, &pal, highlight);
                                         }
                                     }
                                 });
@@ -596,11 +774,15 @@ impl SettingsWindowState {
 
         if !keep_open {
             self.open = false;
+            self.position_initialized = false;
         }
     }
 
     fn jump_to(&mut self, meta: &SettingMeta) {
         self.section = meta.section;
+        if meta.section == SettingsSection::Commands {
+            self.commands.open_general();
+        }
         self.highlight_key = Some((meta.id, Instant::now()));
         self.search_query.clear();
     }
@@ -788,19 +970,40 @@ fn is_highlighted(highlight: Option<(&'static str, Instant)>, id: &str) -> bool 
     }
 }
 
-fn paint_highlight(ui: &Ui, pal: &SettingsPalette, rect: Rect) {
+fn should_scroll_highlight(highlight: Option<(&'static str, Instant)>, id: &str) -> bool {
+    match highlight {
+        Some((key, at)) => key == id && at.elapsed().as_secs_f32() < 0.08,
+        None => false,
+    }
+}
+
+fn paint_highlight(
+    ui: &Ui,
+    pal: &SettingsPalette,
+    rect: Rect,
+    highlight: Option<(&'static str, Instant)>,
+) {
+    let fade = highlight
+        .map(|(_, at)| (1.0 - at.elapsed().as_secs_f32() / 1.6).clamp(0.0, 1.0))
+        .unwrap_or(1.0);
+    let fill_alpha = (24.0 * fade).round() as u8;
+    let bar_alpha = (255.0 * fade).round() as u8;
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(8),
-        Color32::from_rgba_unmultiplied(35, 131, 226, 24),
+        Color32::from_rgba_unmultiplied(35, 131, 226, fill_alpha),
     );
     let bar = Rect::from_min_max(
         Pos2::new(rect.min.x, rect.min.y + 5.0),
         Pos2::new(rect.min.x + 2.5, rect.max.y - 5.0),
     );
-    ui.painter()
-        .rect_filled(bar, CornerRadius::same(2), pal.accent);
-    ui.ctx().request_repaint();
+    ui.painter().rect_filled(
+        bar,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), bar_alpha),
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 fn hairline(ui: &mut Ui, pal: &SettingsPalette) {
@@ -834,10 +1037,41 @@ fn setting_row(
     description: Option<&str>,
     add_control: impl FnOnce(&mut Ui),
 ) {
+    setting_row_inner(ui, pal, highlight, id, title, None, description, add_control);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setting_row_tagged(
+    ui: &mut Ui,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+    id: &'static str,
+    title: &str,
+    tag: Option<&str>,
+    description: Option<&str>,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    setting_row_inner(ui, pal, highlight, id, title, tag, description, add_control);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setting_row_inner(
+    ui: &mut Ui,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+    id: &'static str,
+    title: &str,
+    tag: Option<&str>,
+    description: Option<&str>,
+    add_control: impl FnOnce(&mut Ui),
+) {
     let height = if description.is_some() { 48.0 } else { 36.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     if is_highlighted(highlight, id) {
-        paint_highlight(ui, pal, rect);
+        if should_scroll_highlight(highlight, id) {
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
+        paint_highlight(ui, pal, rect, highlight);
     }
 
     ui.scope_builder(
@@ -854,8 +1088,22 @@ fn setting_row(
                             ui.add_space(5.0);
                             ui.set_max_width(295.0);
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(rich_medium(title, 13.0, pal.text_primary));
+                            if let Some(tag) = tag {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(rich_medium(title, 13.0, pal.text_primary));
+                                    ui.label(RichText::new(tag).size(10.5).color(pal.text_muted));
+                                });
+                            } else {
+                                ui.label(rich_medium(title, 13.0, pal.text_primary));
+                            }
                             ui.label(RichText::new(desc).size(11.5).color(pal.text_secondary));
+                        });
+                    } else if let Some(tag) = tag {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(rich_medium(title, 13.0, pal.text_primary));
+                            ui.label(RichText::new(tag).size(10.5).color(pal.text_muted));
                         });
                     } else {
                         ui.label(rich_medium(title, 13.0, pal.text_primary));
@@ -1279,1466 +1527,116 @@ fn draw_status_toast(ui: &Ui, pal: &SettingsPalette, st: &SharedState, panel_rec
     );
 }
 
-fn draw_appearance(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    slider_dirty: &mut bool,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    page_header(
-        ui,
-        pal,
-        "Appearance",
-        "Personalize how Skar looks and feels.",
-    );
-    subsection_header(ui, pal, "Theme");
 
-    if let Some(theme) = draw_theme_grid(ui, st, pal, highlight) {
-        st.config.theme = theme;
-        st.style_dirty = true;
-        st.config.save();
-    }
+#[cfg(test)]
+mod tests {
+    use super::SEARCH_INDEX;
+    use std::collections::HashSet;
 
-    if st.config.theme == ThemeKind::Pastel {
-        let current = st.config.pastel_palette;
-        let mut picked = None;
-        setting_row(
-            ui,
-            pal,
-            highlight,
+    #[test]
+    fn search_index_covers_all_setting_rows_without_duplicates() {
+        let mut seen = HashSet::new();
+        for meta in SEARCH_INDEX {
+            assert!(
+                seen.insert(meta.id),
+                "duplicate SEARCH_INDEX id: {}",
+                meta.id
+            );
+        }
+
+        const SETTING_KEYS: &[&str] = &[
+            // Appearance
+            "theme",
             "pastel_palette",
-            "Pastel palette",
-            None,
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                for (option, rgb) in [
-                    (PastelPalette::Lavender, (196_u8, 181_u8, 253_u8)),
-                    (PastelPalette::Peach, (253_u8, 186_u8, 154_u8)),
-                    (PastelPalette::Mint, (134_u8, 239_u8, 192_u8)),
-                    (PastelPalette::Sky, (147_u8, 197_u8, 253_u8)),
-                ] {
-                    let active = current == option;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                    ui.painter().circle_filled(
-                        rect.center(),
-                        8.5,
-                        Color32::from_rgb(rgb.0, rgb.1, rgb.2),
-                    );
-                    if active {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            10.5,
-                            Stroke::new(1.8_f32, pal.text_primary),
-                        );
-                    }
-                    if resp.on_hover_text(option.label()).clicked() {
-                        picked = Some(option);
-                    }
-                }
-            },
-        );
-        if let Some(option) = picked {
-            st.config.pastel_palette = option;
-            st.style_dirty = true;
-            st.config.save();
-        }
-    }
-
-    if st.config.theme == ThemeKind::LiquidGlass {
-        let (_, commit_f) = slider_row(
-            ui,
-            pal,
-            highlight,
             "glass_frost",
-            "Glass frost",
-            Some("Blur intensity behind the glass surface"),
-            &mut st.config.glass_frost_pct,
-            0.0,
-            100.0,
-            "%",
-            slider_dirty,
-        );
-        if commit_f {
-            st.config.save();
-        }
-        let (_, commit_o) = slider_row(
-            ui,
-            pal,
-            highlight,
             "glass_opacity",
-            "Glass tint opacity",
-            Some("Dark scrim density for text readability"),
-            &mut st.config.glass_opacity_pct,
-            0.0,
-            100.0,
-            "%",
-            slider_dirty,
-        );
-        if commit_o {
-            st.config.save();
-        }
-    }
-
-    if st.config.theme == ThemeKind::Custom {
-        draw_custom_colors(ui, st, pal, highlight);
-        if toggle_row(
-            ui,
-            pal,
-            highlight,
+            "custom_colors",
             "custom_light",
-            &mut st.config.custom_theme.is_light,
-            "Light background mode",
-            Some("Adjust border contrast for light backgrounds"),
-        ) {
-            st.style_dirty = true;
-            st.config.save();
-        }
-    }
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Shape");
-    let mut shape_changed = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "shape",
-        "Shape",
-        Some("Notch or a floating island"),
-        |ui| {
-            let items = [
-                (HudShape::Notch, "Notch"),
-                (HudShape::FloatingIsland, "Floating Island"),
-            ];
-            shape_changed = widgets::segmented_control(
-                ui,
-                "seg_shape",
-                &mut st.config.shape,
-                &items,
-                &pal.theme_palette(),
-            );
-        },
-    );
-    if shape_changed {
-        st.style_dirty = true;
-        st.config.save();
-    }
-    if st.config.shape == HudShape::FloatingIsland {
-        let (changed, commit) = slider_row(
-            ui,
-            pal,
-            highlight,
+            "shape",
             "top_margin",
-            "Top margin",
-            None,
-            &mut st.config.top_offset_px,
-            4.0,
-            36.0,
-            " px",
-            slider_dirty,
-        );
-        if changed {
-            st.style_dirty = true;
-        }
-        if commit {
-            st.config.save();
-        }
-    }
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Collapsed Bar");
-    let (_, commit_w) = slider_row(
-        ui,
-        pal,
-        highlight,
-        "idle_width",
-        "Idle width",
-        None,
-        &mut st.config.compact_width_px,
-        150.0,
-        360.0,
-        " px",
-        slider_dirty,
-    );
-    if commit_w {
-        st.config.save();
-    }
-    let (_, commit_h) = slider_row(
-        ui,
-        pal,
-        highlight,
-        "idle_height",
-        "Idle height",
-        None,
-        &mut st.config.compact_height_px,
-        22.0,
-        44.0,
-        " px",
-        slider_dirty,
-    );
-    if commit_h {
-        st.config.save();
-    }
-    let slot_items = NotchSlot::ALL.map(|slot| (slot, slot.label()));
-    let mut slots_changed = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "compact_left",
-        "Left slot",
-        None,
-        |ui| {
-            slots_changed |= widgets::segmented_control(
-                ui,
-                "seg_left_slot",
-                &mut st.config.compact_left,
-                &slot_items,
-                &pal.theme_palette(),
-            );
-        },
-    );
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "compact_right",
-        "Right slot",
-        None,
-        |ui| {
-            slots_changed |= widgets::segmented_control(
-                ui,
-                "seg_right_slot",
-                &mut st.config.compact_right,
-                &slot_items,
-                &pal.theme_palette(),
-            );
-        },
-    );
-    if slots_changed {
-        st.config.save();
-    }
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "us_date_format",
-        &mut st.config.us_date_format,
-        "American date format",
-        Some("Show Dec 7 instead of 7 Dec"),
-    ) {
-        st.config.save();
-    }
-}
-
-fn draw_theme_grid(
-    ui: &mut Ui,
-    st: &SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) -> Option<ThemeKind> {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(494.0, 150.0), Sense::hover());
-    if is_highlighted(highlight, "theme") {
-        paint_highlight(ui, pal, rect);
-    }
-
-    let mut clicked = None;
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt("theme_preview_grid"),
-        |ui| {
-            for (row_idx, chunk) in ThemeKind::ALL.chunks(4).enumerate() {
-                if row_idx > 0 {
-                    ui.add_space(10.0);
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    for &theme in chunk {
-                        if draw_theme_card(ui, theme, st.config.theme == theme, st, pal) {
-                            clicked = Some(theme);
-                        }
-                    }
-                });
-            }
-        },
-    );
-    clicked
-}
-
-fn draw_theme_card(
-    ui: &mut Ui,
-    theme: ThemeKind,
-    active: bool,
-    st: &SharedState,
-    pal: &SettingsPalette,
-) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(116.0, 70.0), Sense::click());
-    let painter = ui.painter();
-
-    painter.rect_filled(rect, CornerRadius::same(8), pal.sidebar_bg);
-    let desktop = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 44.0));
-    painter.rect_filled(
-        desktop,
-        CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        if pal.is_light {
-            Color32::from_rgb(236, 236, 240)
-        } else {
-            Color32::from_rgb(42, 42, 46)
-        },
-    );
-
-    let tpal = ThemePalette::from_config(theme, st.config.pastel_palette, &st.config.custom_theme);
-    let notch = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.min.y + 22.0),
-        Vec2::new(58.0, 16.0),
-    );
-    let notch_radius = CornerRadius::same(6);
-    let notch_fill = if theme == ThemeKind::LiquidGlass {
-        Color32::from_rgba_unmultiplied(28, 28, 32, 200)
-    } else {
-        tpal.bg
-    };
-    painter.rect_filled(notch, notch_radius, notch_fill);
-    if theme == ThemeKind::LiquidGlass {
-        painter.rect_stroke(
-            notch,
-            notch_radius,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
-            StrokeKind::Inside,
-        );
-    }
-
-    painter.circle_filled(
-        Pos2::new(notch.min.x + 9.0, notch.center().y),
-        4.5,
-        tpal.accent,
-    );
-    let bar_y = notch.center().y - 2.0;
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(notch.min.x + 20.0, bar_y), Vec2::new(14.0, 4.0)),
-        CornerRadius::same(2),
-        tpal.surface,
-    );
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(notch.min.x + 38.0, bar_y), Vec2::new(14.0, 4.0)),
-        CornerRadius::same(2),
-        tpal.text_primary,
-    );
-
-    painter.text(
-        Pos2::new(rect.center().x, rect.min.y + 57.0),
-        Align2::CENTER_CENTER,
-        theme.label(),
-        font_medium(11.5),
-        pal.text_primary,
-    );
-
-    let stroke = if active {
-        Stroke::new(2.0_f32, pal.accent)
-    } else if resp.hovered() {
-        Stroke::new(1.0_f32, pal.text_muted)
-    } else {
-        Stroke::new(1.0_f32, pal.hairline)
-    };
-    let stroke_rect = if active {
-        rect.shrink(1.0)
-    } else {
-        rect.shrink(0.5)
-    };
-    painter.rect_stroke(
-        stroke_rect,
-        CornerRadius::same(8),
-        stroke,
-        StrokeKind::Inside,
-    );
-    resp.clicked()
-}
-
-fn draw_custom_colors(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 62.0), Sense::hover());
-    if is_highlighted(highlight, "custom_colors") {
-        paint_highlight(ui, pal, rect);
-    }
-
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt("custom_colors_block"),
-        |ui| {
-            ui.label(
-                RichText::new("Custom colors")
-                    .size(12.0)
-                    .color(pal.text_secondary),
-            );
-            ui.add_space(6.0);
-            let mut changed = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(12.0, 4.0);
-                changed |= custom_swatch(ui, pal, "Background", &mut st.config.custom_theme.bg);
-                changed |= custom_swatch(ui, pal, "Surface", &mut st.config.custom_theme.surface);
-                changed |= custom_swatch(ui, pal, "Accent", &mut st.config.custom_theme.accent);
-                changed |= custom_swatch(
-                    ui,
-                    pal,
-                    "Primary Text",
-                    &mut st.config.custom_theme.text_primary,
-                );
-                changed |= custom_swatch(
-                    ui,
-                    pal,
-                    "Secondary Text",
-                    &mut st.config.custom_theme.text_secondary,
-                );
-            });
-            if changed {
-                st.style_dirty = true;
-                st.config.save();
-            }
-        },
-    );
-}
-
-fn custom_swatch(ui: &mut Ui, pal: &SettingsPalette, label: &str, color: &mut [u8; 3]) -> bool {
-    let mut changed = false;
-    ui.vertical(|ui| {
-        changed = ui.color_edit_button_srgb(color).changed();
-        ui.label(RichText::new(label).size(10.0).color(pal.text_muted));
-    });
-    changed
-}
-
-fn draw_behavior(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    page_header(
-        ui,
-        pal,
-        "Behavior",
-        "Control how the HUD responds and starts with your system.",
-    );
-    subsection_header(ui, pal, "Interaction");
-
-    #[cfg(windows)]
-    {
-        use crate::config::SwitchStyle::*;
-        let style = &mut st.config.alt_tab;
-        let old = *style;
-        setting_row(ui, pal, highlight, "alt_tab", "Alt+Tab (WIP)",
-            Some("Choose a style to enable Skar’s switcher."), |ui| {
-                let label = |s| match s {
-                    Windows => "Windows default", Ring => "Ring", Fan => "Fan", Flip3D => "Flip 3D",
-                };
-                egui::ComboBox::from_id_salt("alt_tab_style")
-                    .selected_text(label(*style))
-                    .width(140.0)
-                    .show_ui(ui, |ui| {
-                        for s in [Windows, Ring, Fan, Flip3D] {
-                            ui.selectable_value(style, s, label(s));
-                        }
-                    });
-            });
-        if old != *style {
-            st.config.save();
-        }
-    }
-
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "hover_expand",
-        &mut st.config.hover_expand,
-        "Hover to expand",
-        Some("Expand after hovering briefly"),
-    ) {
-        st.config.save();
-    }
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "pin_open",
-        &mut st.config.pin_open,
-        "Pin expanded",
-        None,
-    ) {
-        st.config.save();
-    }
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "fullscreen_overlay",
-        &mut st.config.fullscreen_overlay_mode,
-        "Always on top",
-        Some("Float above fullscreen windows"),
-    ) {
-        st.style_dirty = true;
-        st.config.save();
-    }
-    ui.add_enabled_ui(st.config.fullscreen_overlay_mode, |ui| {
-        let key = &mut st.config.hide_function_key;
-        let old = *key;
-        setting_row(ui, pal, highlight, "hide_function_key", "Hold to hide",
-            Some("Release to bring Skar back"), |ui| {
-                let label = |n| if (1..=12).contains(&n) { format!("F{n}") } else { "Off".to_owned() };
-                egui::ComboBox::from_id_salt("hide_key")
-                    .selected_text(label(*key))
-                    .width(76.0)
-                    .show_ui(ui, |ui| {
-                        for n in 0..=12 {
-                            ui.selectable_value(key, n, label(n));
-                        }
-                    });
-            });
-        if old != *key {
-            st.config.save();
-        }
-        if toggle_row(
-            ui, pal, highlight, "browser_auto_hide",
-            &mut st.config.browser_auto_hide, "Hide over maximized browsers",
-            Some("Hover directly over the slim bar to open"),
-        ) {
-            st.config.save();
-        }
-        if st.config.browser_auto_hide {
-            let cfg = &mut st.config;
-            let mut changed = false;
-            setting_row(ui, pal, highlight, "browser_bar_length", "Bar length", None, |ui| {
-                ui.spacing_mut().slider_width = 140.0;
-                changed |= ui.add(egui::Slider::new(&mut cfg.browser_bar_length, access::LENGTH)
-                    .fixed_decimals(0).suffix(" px")).changed();
-            });
-            let accent = ThemePalette::from_config(cfg.theme, cfg.pastel_palette, &cfg.custom_theme).accent;
-            let mut rgb = cfg.browser_bar_color.unwrap_or([accent.r(), accent.g(), accent.b()]);
-            setting_row(ui, pal, highlight, "browser_bar_color", "Bar color", None, |ui| {
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
-                    cfg.browser_bar_color = Some(rgb);
-                    changed = true;
-                }
-                if ui.selectable_label(cfg.browser_bar_color.is_none(), "Theme accent").clicked() {
-                    cfg.browser_bar_color = None;
-                    changed = true;
-                }
-            });
-            setting_row(ui, pal, highlight, "browser_hover_seconds", "Reveal delay", None, |ui| {
-                ui.spacing_mut().slider_width = 140.0;
-                changed |= ui.add(egui::Slider::new(&mut cfg.browser_hover_seconds, access::DELAY)
-                    .step_by(0.05).fixed_decimals(2).suffix(" s")).changed();
-            });
-            let (preview, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
-            let color = cfg.browser_bar_color.map(|[r,g,b]| Color32::from_rgb(r,g,b)).unwrap_or(accent);
-            access::paint_bar(ui.painter(), preview.center(), cfg.browser_bar_length.min(preview.width()), color);
-            if changed {
-                cfg.save();
-            }
-        }
-    });
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "reduce_motion",
-        &mut st.config.reduce_motion,
-        "Reduce motion",
-        Some("Skip HUD expand, tab, and status transitions"),
-    ) {
-        st.config.save();
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        ui.add_space(6.0);
-        subsection_header(ui, pal, "Feedback");
-        let sound_changed = toggle_row(
-            ui,
-            pal,
-            highlight,
+            "display_mode",
+            "idle_width",
+            "idle_height",
+            "compact_left",
+            "compact_right",
+            "us_date_format",
+            // Behavior
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            "capture_shortcut",
+            "capture_save_without_asking",
+            "capture_folder",
+            "hover_expand",
+            "open_on_click_only",
+            "hover_delay_ms",
+            "double_click_hides",
+            "pin_open",
+            "fullscreen_overlay",
+            "hide_function_key",
+            "browser_auto_hide",
+            "browser_bar_length",
+            "browser_bar_color",
+            "browser_hover_seconds",
+            "reduce_motion",
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "interface_sounds",
-            &mut st.config.interface_sounds,
-            "Interface sounds",
-            Some("Play a short sound for toolbar actions"),
-        );
-        let haptics_changed = toggle_row(
-            ui,
-            pal,
-            highlight,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "controller_haptics",
-            &mut st.config.controller_haptics,
-            "Controller vibration",
-            Some("Pulse the first connected XInput controller on toolbar actions"),
-        );
-        if sound_changed || haptics_changed {
-            st.config.save();
-        }
-    }
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "System Integration");
-
-    let mut desired_autostart = st.config.autostart_enabled;
-    let mut autostart_toggled = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "autostart",
-        "Launch on login",
-        Some("Start with your system"),
-        |ui| {
-            autostart_toggled =
-                widgets::ios_switch(ui, &mut desired_autostart, &pal.theme_palette()).changed();
-        },
-    );
-    if autostart_toggled {
-        match platform::set_autostart(desired_autostart) {
-            Ok(msg) => {
-                st.config.autostart_enabled = desired_autostart;
-                st.config.save();
-                st.set_status(msg);
-            }
-            Err(err) => st.set_status(err),
-        }
-    }
-
-    let mut install_shortcut = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "shortcut_install",
-        SHORTCUT_LABEL,
-        Some("Add a launcher entry"),
-        |ui| {
-            install_shortcut = widgets::pill_button(
-                ui,
-                "Install",
-                pal.text_primary,
-                pal.canvas_bg,
-                &pal.theme_palette(),
-            )
-            .clicked();
-        },
-    );
-    if install_shortcut {
-        match platform::install_app_menu_shortcut() {
-            Ok(msg) => st.set_status(msg),
-            Err(err) => st.set_status(err),
-        }
-    }
-}
-
-fn draw_tabs(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    ui.horizontal(|ui| {
-        ui.label(rich_semibold("Tabs", 20.0, pal.text_primary));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !st.config.enabled_tabs.all_enabled()
-                && widgets::pill_button(
-                    ui,
-                    "Enable all",
-                    pal.active_nav,
-                    pal.text_primary,
-                    &pal.theme_palette(),
-                )
-                .clicked()
-            {
-                st.config.enabled_tabs = EnabledTabs::default();
-                st.config.save();
-            }
-            ui.label(
-                RichText::new(format!(
-                    "{}/{} active",
-                    st.config.enabled_tabs.enabled_count(),
-                    EnabledTabs::COUNT
-                ))
-                .size(11.5)
-                .color(pal.text_muted),
-            );
-        });
-    });
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new("Choose which modules appear in the HUD.")
-            .size(12.0)
-            .color(pal.text_secondary),
-    );
-    ui.add_space(18.0);
-
-    let mut changed = false;
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_media",
-        Icon::Music,
-        "Media",
-        "Now Playing controls, album art & synced lyrics",
-        &mut st.config.enabled_tabs.media,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_shelf",
-        Icon::Folder,
-        "File Shelf",
-        "Drag-and-drop file tray & Wi-Fi QR sharing",
-        &mut st.config.enabled_tabs.shelf,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_clipboard",
-        Icon::Clipboard,
-        "Clipboard",
-        "Searchable clipboard history with pinning",
-        &mut st.config.enabled_tabs.clipboard,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_widgets",
-        Icon::Dashboard,
-        "Widgets",
-        "Customizable dashboard for clocks, timers, system stats and more",
-        &mut st.config.enabled_tabs.widgets,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_launcher",
-        Icon::Grid,
-        "Launcher",
-        "Quick system actions & custom app shortcuts",
-        &mut st.config.enabled_tabs.launcher,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_downloads",
-        Icon::Download,
-        "Downloads",
-        "Live browser downloads & recent files",
-        &mut st.config.enabled_tabs.downloads,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_agents",
-        Icon::Terminal,
-        "AI Agents",
-        "Live status for Claude Code, Codex, Gemini, Antigravity, T3 Code & more",
-        &mut st.config.enabled_tabs.agents,
-    );
-    hairline(ui, pal);
-    changed |= tab_row(
-        ui,
-        pal,
-        highlight,
-        "tab_notifications",
-        Icon::Bell,
-        "Notifications",
-        "OS notification feed & reminder alerts",
-        &mut st.config.enabled_tabs.notifications,
-    );
-    #[cfg(target_os = "windows")]
-    {
-        hairline(ui, pal);
-        changed |= tab_row(
-            ui,
-            pal,
-            highlight,
-            "tab_identify_song",
-            Icon::AudioWaveform,
-            "Identify song",
-            "Recognize songs playing on this PC and view recent matches",
-            &mut st.config.enabled_tabs.identify_song,
-        );
-    }
-
-    if changed {
-        st.config.save();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn tab_row(
-    ui: &mut Ui,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    id: &'static str,
-    icon: Icon,
-    title: &str,
-    subtitle: &str,
-    value: &mut bool,
-) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
-    if is_highlighted(highlight, id) {
-        paint_highlight(ui, pal, rect);
-    }
-
-    let mut changed = false;
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt(("tab_row", id)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.horizontal_centered(|ui| {
-                let (badge, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                let painter = ui.painter();
-                painter.rect_filled(badge, CornerRadius::same(6), pal.hover);
-                painter.rect_stroke(
-                    badge,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0_f32, pal.hairline),
-                    StrokeKind::Inside,
-                );
-                paint_icon(
-                    painter,
-                    icon,
-                    badge.center(),
-                    13.0,
-                    if *value { pal.accent } else { pal.text_muted },
-                );
-
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(rich_medium(title, 13.0, pal.text_primary));
-                    ui.label(RichText::new(subtitle).size(11.5).color(pal.text_secondary));
-                });
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    changed = widgets::ios_switch(ui, value, &pal.theme_palette()).changed();
-                });
-            });
-        },
-    );
-    changed
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_media_weather(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    state_handle: &AppStateHandle,
-    city_draft: &mut String,
-    slider_dirty: &mut bool,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    page_header(
-        ui,
-        pal,
-        "Media & Weather",
-        "Now playing, lyrics, and live conditions.",
-    );
-    subsection_header(ui, pal, "Weather");
-
-    let mut submit_weather = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "weather_city",
-        "Weather location",
-        Some("City or region for live conditions"),
-        |ui| {
-            let resp = widgets::sleek_input(
-                ui,
-                city_draft,
-                "City or region",
-                220.0,
-                &pal.theme_palette(),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit_weather = true;
-            }
-            if widgets::pill_button(
-                ui,
-                "Save & Refresh",
-                pal.text_primary,
-                pal.canvas_bg,
-                &pal.theme_palette(),
-            )
-            .clicked()
-            {
-                submit_weather = true;
-            }
-        },
-    );
-
-    if submit_weather && !city_draft.trim().is_empty() {
-        st.config.weather_city = city_draft.trim().to_string();
-        st.config.save();
-        weather::refresh_weather_now(state_handle.clone());
-        st.set_status(format!("Updating weather for {}", st.config.weather_city));
-    }
-
-    let temp_text = match st.weather.temp_c {
-        Some(temp) if st.config.weather_fahrenheit => {
-            format!("{:.0}°F", temp * 9.0 / 5.0 + 32.0)
-        }
-        Some(temp) => format!("{:.0}°C", temp),
-        None => "--".to_string(),
-    };
-    let current_line = if st.weather.city.trim().is_empty() {
-        "Waiting for weather data...".to_string()
-    } else {
-        format!(
-            "Current: {} · {} · {}",
-            st.weather.city, st.weather.condition, temp_text
-        )
-    };
-    ui.label(
-        RichText::new(current_line)
-            .size(11.5)
-            .color(pal.text_secondary),
-    );
-
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "weather_fahrenheit",
-        &mut st.config.weather_fahrenheit,
-        "Use Fahrenheit (°F)",
-        None,
-    ) {
-        st.config.save();
-    }
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Now Playing");
-
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "media_ambient_color",
-        &mut st.config.media_ambient_color,
-        "Dynamic colors from album art",
-        Some("Tint the HUD from album art"),
-    ) {
-        st.config.save();
-    }
-
-    if st.config.media_ambient_color {
-        let (_, commit) = slider_row(
-            ui,
-            pal,
-            highlight,
+            "autostart",
+            "shortcut_install",
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            "alt_tab",
+            // Tabs
+            "tab_media",
+            "tab_controls",
+            "tab_shelf",
+            "tab_clipboard",
+            "tab_widgets",
+            "tab_launcher",
+            "tab_downloads",
+            "tab_agents",
+            "tab_notifications",
+            // Command Palette
+            "commands",
+            "cmd_dense",
+            "cmd_blur",
+            "cmd_math",
+            "cmd_fuzzy",
+            "cmd_pause",
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            "cmd_paste",
+            "cmd_rows",
+            "cmd_volume",
+            "cmd_precision",
+            "cmd_depth",
+            "cmd_clip_limit",
+            "cmd_rootfiles",
+            // Media & Weather
+            "weather_city",
+            "weather_fahrenheit",
+            "media_ambient_color",
             "media_blur_pct",
-            "Backdrop blur",
-            None,
-            &mut st.config.media_blur_pct,
-            0.0,
-            100.0,
-            "%",
-            slider_dirty,
-        );
-        if commit {
-            st.config.save();
-        }
-    }
+            "show_lyrics",
+            "compact_media_right",
+            "media_player_filter",
+            // Widgets & Reminders
+            "widget_layout",
+            "ping_target",
+            "show_perf_strip",
+            "perf_cpu",
+            "perf_gpu",
+            "focus_presets",
+            "in_game_reminders",
+            // Notifications & Shortcuts
+            "dnd",
+            "notification_history",
+            "mic_shortcut",
+        ];
 
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "show_lyrics",
-        &mut st.config.show_lyrics,
-        "Show synced lyrics",
-        Some("Live lyrics beside Now Playing"),
-    ) {
-        st.config.save();
-        if st.config.show_lyrics && st.media.has_track() {
-            lyrics::fetch_lyrics_async(
-                state_handle.clone(),
-                st.media.artist.clone(),
-                st.media.title.clone(),
-                st.media.track_key(),
+        for key in SETTING_KEYS {
+            assert!(
+                SEARCH_INDEX.iter().any(|meta| meta.id == *key),
+                "missing SEARCH_INDEX entry for setting key: {key}"
             );
         }
     }
-
-    let media_slots = [
-        (
-            MediaRightSlot::Visualizer,
-            MediaRightSlot::Visualizer.label(),
-        ),
-        (MediaRightSlot::Time, MediaRightSlot::Time.label()),
-        (MediaRightSlot::Date, MediaRightSlot::Date.label()),
-        (MediaRightSlot::Weather, MediaRightSlot::Weather.label()),
-        (MediaRightSlot::Battery, MediaRightSlot::Battery.label()),
-        (MediaRightSlot::Off, MediaRightSlot::Off.label()),
-    ];
-    let mut slot_changed = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "compact_media_right",
-        "Playing right slot",
-        Some("Replaces the EQ visualizer"),
-        |ui| {
-            slot_changed = widgets::segmented_control(
-                ui,
-                "seg_media_right_slot",
-                &mut st.config.compact_media_right,
-                &media_slots,
-                &pal.theme_palette(),
-            );
-        },
-    );
-    if slot_changed {
-        st.config.save();
-    }
-}
-
-fn draw_widget_settings(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    ping_draft: &mut Option<String>,
-) {
-    page_header(
-        ui,
-        pal,
-        "Widgets & Reminders",
-        "Customize the dashboard and configure its widgets.",
-    );
-
-    let heading = ui.label(rich_semibold("Dashboard widgets", 12.5, pal.text_primary));
-    if is_highlighted(highlight, "widget_layout") {
-        heading.scroll_to_me(Some(Align::Min));
-    }
-    ui.add_space(6.0);
-    if draw_widget_layout(ui, pal, &mut st.config.widgets.layout) {
-        st.config.save();
-    }
-    ui.add_space(12.0);
-    draw_ping_target(ui, st, pal, highlight, ping_draft);
-    ui.add_space(18.0);
-    subsection_header(ui, pal, "Telemetry & Hardware");
-
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "show_perf_strip",
-        &mut st.config.show_perf_strip_in_compact,
-        "Show telemetry strip in collapsed bar",
-        Some("Live FPS, CPU, GPU, and RAM"),
-    ) {
-        st.config.save();
-    }
-
-    let cpu_name = if st.perf.cpu_name.trim().is_empty() {
-        "Detecting...".to_string()
-    } else {
-        st.perf.cpu_name.clone()
-    };
-    value_row(ui, pal, highlight, "perf_cpu", "CPU", &cpu_name);
-
-    let gpu_name = if st.perf.gpu.name.trim().is_empty() {
-        "Detecting...".to_string()
-    } else {
-        st.perf.gpu.name.clone()
-    };
-    value_row(ui, pal, highlight, "perf_gpu", "GPU", &gpu_name);
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Focus Timer");
-
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "focus_presets",
-        "Focus timer presets",
-        None,
-        |ui| {
-            let presets = [
-                ("25 / 5 Classic", 25_u32, 5_u32),
-                ("50 / 10 Deep", 50_u32, 10_u32),
-                ("15 / 3 Sprint", 15_u32, 3_u32),
-            ];
-            for (label, work, brk) in presets.into_iter().rev() {
-                let active =
-                    st.config.focus_work_mins == work && st.config.focus_short_break_mins == brk;
-                let bg = if active { pal.text_primary } else { pal.hover };
-                let fg = if active {
-                    pal.canvas_bg
-                } else {
-                    pal.text_primary
-                };
-                if widgets::pill_button(ui, label, bg, fg, &pal.theme_palette()).clicked() {
-                    st.config.focus_work_mins = work;
-                    st.config.focus_short_break_mins = brk;
-                    st.config.save();
-                    st.focus.phase = FocusPhase::Work;
-                    st.focus.total_secs = work * 60;
-                    st.focus.remaining_secs = work * 60;
-                    st.focus.running = false;
-                    st.set_status(format!("Focus preset set to {work}/{brk} min"));
-                }
-            }
-        },
-    );
-}
-
-enum WidgetLayoutChange {
-    Add(WidgetKind),
-    Remove(usize),
-    Move(usize, usize),
-}
-
-fn draw_widget_layout(ui: &mut Ui, pal: &SettingsPalette, layout: &mut Vec<WidgetKind>) -> bool {
-    let mut change = None;
-    ui.columns(2, |cols| {
-        widget_column(&mut cols[0], pal, "On dashboard", |ui| {
-            if layout.is_empty() {
-                ui.label(rich_medium("Choose a widget to add it", 11.5, pal.text_secondary));
-            }
-            for (index, &kind) in layout.iter().enumerate() {
-                ui.push_id(kind, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut selected = true;
-                        if ui.checkbox(&mut selected, kind.label()).changed() {
-                            change = Some(WidgetLayoutChange::Remove(index));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled(index + 1 < layout.len(), egui::Button::new("↓"))
-                                .on_hover_text("Move later")
-                                .clicked()
-                            {
-                                change = Some(WidgetLayoutChange::Move(index, index + 1));
-                            }
-                            if ui
-                                .add_enabled(index > 0, egui::Button::new("↑"))
-                                .on_hover_text("Move earlier")
-                                .clicked()
-                            {
-                                change = Some(WidgetLayoutChange::Move(index, index.saturating_sub(1)));
-                            }
-                        });
-                    });
-                });
-            }
-        });
-        widget_column(&mut cols[1], pal, "Available", |ui| {
-            if layout.len() == WidgetKind::ALL.len() {
-                ui.label(rich_medium("All widgets added", 11.5, pal.text_secondary));
-            }
-            for kind in WidgetKind::ALL.into_iter().filter(|kind| !layout.contains(kind)) {
-                let mut selected = false;
-                if ui.checkbox(&mut selected, kind.label()).changed() {
-                    change = Some(WidgetLayoutChange::Add(kind));
-                }
-            }
-        });
-    });
-
-    match change {
-        Some(WidgetLayoutChange::Add(kind)) => layout.push(kind),
-        Some(WidgetLayoutChange::Remove(index)) => {
-            layout.remove(index);
-        }
-        Some(WidgetLayoutChange::Move(from, to)) => layout.swap(from, to),
-        None => return false,
-    }
-    true
-}
-
-fn widget_column(
-    ui: &mut Ui,
-    pal: &SettingsPalette,
-    title: &str,
-    contents: impl FnOnce(&mut Ui),
-) {
-    Frame::new()
-        .fill(pal.sidebar_bg)
-        .corner_radius(10)
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(176.0);
-            ui.label(rich_semibold(title, 11.5, pal.text_secondary));
-            ui.add_space(6.0);
-            contents(ui);
-        });
-}
-
-fn draw_ping_target(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    draft: &mut Option<String>,
-) {
-    let current = st.config.widgets.ping_target;
-    let draft = draft.get_or_insert_with(|| current.to_string());
-    let mut apply = None;
-    setting_row(ui, pal, highlight, "ping_target", "Ping target", None, |ui| {
-        ui.allocate_ui_with_layout(Vec2::new(218.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
-            let input = widgets::sleek_input(ui, draft, "IPv4 or IPv6", 157.0, &pal.theme_palette());
-            let parsed = draft.trim().parse::<IpAddr>().ok();
-            let submit = ui
-                .add_enabled(parsed.is_some_and(|ip| ip != current), egui::Button::new("Save"))
-                .clicked()
-                || (input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-            if submit {
-                apply = parsed;
-            }
-        });
-    });
-    if let Some(ip) = apply {
-        *draft = ip.to_string();
-        if ip != current {
-            st.config.widgets.ping_target = ip;
-            st.config.save();
-        }
-    }
-    if draft.trim().parse::<IpAddr>().is_err() {
-        ui.label(rich_medium("Enter a valid IPv4 or IPv6 address.", 11.5, pal.danger));
-    } else {
-        ui.label(rich_medium(
-            "One probe about every 2 seconds while the Ping card is visible.",
-            11.5,
-            pal.text_secondary,
-        ));
-    }
-}
-
-fn draw_reminders(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    title: &mut String,
-    interval: &mut String,
-) {
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "In-Game Reminders");
-    let theme = pal.theme_palette();
-    let mut add = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "in_game_reminders",
-        "Add reminder",
-        Some("Repeat at a set interval"),
-        |ui| {
-            add = widgets::pill_button(ui, "Add", pal.active_nav, pal.text_primary, &theme).clicked();
-            let minutes = widgets::sleek_input(ui, interval, "30m", 48.0, &theme);
-            let name = widgets::sleek_input(ui, title, "Reminder title", 144.0, &theme);
-            add |= (minutes.lost_focus() || name.lost_focus())
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        },
-    );
-
-    let mut changed = false;
-    if add {
-        if title.trim().is_empty() {
-            st.set_status("Enter a reminder title first");
-        } else {
-            st.config.reminders.push(InGameReminder {
-                id: format!("rem-{}", chrono::Local::now().timestamp_millis()),
-                title: title.trim().to_owned(),
-                interval_minutes: interval.trim().trim_end_matches('m').parse::<u32>().unwrap_or(30).max(1),
-                enabled: true,
-            });
-            title.clear();
-            interval.clear();
-            changed = true;
-        }
-    }
-
-    let mut remove = None;
-    for (index, reminder) in st.config.reminders.iter_mut().enumerate() {
-        ui.push_id(&reminder.id, |ui| {
-            ui.horizontal(|ui| {
-                changed |= widgets::ios_switch(ui, &mut reminder.enabled, &theme).changed();
-                ui.add(
-                    egui::Label::new(rich_medium(&reminder.title, 12.0, pal.text_primary))
-                        .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_btn(
-                        ui,
-                        Icon::Trash,
-                        20.0,
-                        pal.hover,
-                        pal.text_secondary,
-                        "Remove reminder",
-                    )
-                    .clicked()
-                    {
-                        remove = Some(index);
-                    }
-                    ui.label(rich_medium(
-                        format!("{} min", reminder.interval_minutes),
-                        11.0,
-                        pal.text_secondary,
-                    ));
-                });
-            });
-        });
-    }
-    if let Some(index) = remove {
-        st.config.reminders.remove(index);
-        changed = true;
-    }
-    if changed {
-        st.config.save();
-    }
-}
-
-fn value_row(
-    ui: &mut Ui,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    id: &'static str,
-    title: &str,
-    value: &str,
-) {
-    setting_row(ui, pal, highlight, id, title, None, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(value)
-                    .size(11.5)
-                    .monospace()
-                    .color(pal.text_secondary),
-            )
-            .truncate(),
-        );
-    });
-}
-
-fn draw_notifications(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-) {
-    page_header(
-        ui,
-        pal,
-        "Notifications & Shortcuts",
-        "Do Not Disturb, history, and system controls.",
-    );
-    subsection_header(ui, pal, "Notifications");
-
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "dnd",
-        &mut st.config.dnd_enabled,
-        "Do Not Disturb",
-        Some("Silence popup toasts"),
-    ) {
-        st.config.save();
-    }
-
-    let history = format!(
-        "{} stored ({} unread)",
-        st.notifications.len(),
-        st.unread_notifications
-    );
-    let mut clear_all = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "notification_history",
-        "Notification history",
-        Some(history.as_str()),
-        |ui| {
-            clear_all = widgets::pill_button(
-                ui,
-                "Clear All",
-                pal.hover,
-                pal.text_primary,
-                &pal.theme_palette(),
-            )
-            .clicked();
-        },
-    );
-    if clear_all {
-        st.notifications.clear();
-        st.unread_notifications = 0;
-        st.active_toast = None;
-    }
-
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Shortcuts");
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "mic_shortcut",
-        "Toggle system microphone mute",
-        Some("Global mute shortcut"),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for part in ["M", "+", "Alt", "+", "Ctrl"] {
-                if part == "+" {
-                    ui.label(RichText::new(part).size(10.5).color(pal.text_muted));
-                } else {
-                    keycap(ui, pal, part);
-                }
-            }
-        },
-    );
-}
-
-fn keycap(ui: &mut Ui, pal: &SettingsPalette, label: &str) {
-    Frame::NONE
-        .fill(pal.hover)
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .size(10.5)
-                    .monospace()
-                    .color(pal.text_primary),
-            );
-        });
 }
