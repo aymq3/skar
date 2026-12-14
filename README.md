@@ -1,19 +1,26 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/aymq3/skar/main/assets/icons/skar.png" width="88" alt="Skar">
+  <img src="https://raw.githubusercontent.com/aymq3/skar/main/assets/icons/skar.png" width="64" alt="">
 </p>
 
 <h1 align="center">Skar</h1>
 
 <p align="center">
-  A native desktop HUD and command palette for Windows and Linux.<br>
-  Hover for controls. Type to find an app, switch windows, or run a command.
+  <strong>A desktop HUD and command palette for Windows and Linux.</strong><br>
+  Hover to control your music. Type to launch an app. Arrange your favorite widgets.
 </p>
 
 <p align="center">
-  <a href="https://github.com/aymq3/skar/releases/latest"><strong>Download Skar</strong></a> ·
-  <a href="COMMANDS.md">Command guide</a> ·
-  <a href="#build-from-source">Build from source</a> ·
-  <a href="https://github.com/aymq3/skar/blob/main/LICENSE">MIT license</a>
+  <a href="https://github.com/aymq3/skar/releases/latest"><strong>Download Skar</strong></a> &nbsp;·&nbsp;
+  <a href="#get-started">Get started</a> &nbsp;·&nbsp;
+  <a href="#command-palette">Commands</a> &nbsp;·&nbsp;
+  <a href="#inside-the-hud">Widgets &amp; tools</a> &nbsp;·&nbsp;
+  <a href="#build-from-source">Build from source</a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/aymq3/skar/main/assets/screenshots/now-playing.png" width="100%" alt="Skar’s compact music bar above the expanded player with album art, playback controls and synced lyrics">
+  <br>
+  <sub>Now playing · Compact and expanded views of the same track. Screenshots use sample data.</sub>
 </p>
 
 ## Get started
@@ -30,13 +37,15 @@ Choose a package from the [latest release](https://github.com/aymq3/skar/release
 
 1. **Hover over the top center of your primary display** to expand Skar. Use the pin to keep it open.
 2. **Open Settings** with the sliders icon. Pick a theme, switch between a notch and a floating island, and hide tabs you don’t use.
-3. **Open the command palette** with **Ctrl+Alt+Space** on Windows or the magnifier in the Launcher tab on either platform.
+3. **Open the command palette** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> on Windows or the magnifier in the Launcher tab on either platform.
 
 Updating an existing installation? Quit Skar from the tray before replacing the executable. Your preferences live outside the installation folder.
 
 ## Command palette
 
-Type into the search field, move through results with **↑** and **↓**, and press **Enter** to run the selected action. **Esc** goes back or closes the palette.
+Start typing to search, or choose a category to browse. Use <kbd>↑</kbd> and <kbd>↓</kbd> to move through results, <kbd>Enter</kbd> to run an action, and <kbd>Esc</kbd> to go back.
+
+![Skar’s command palette with Applications selected above Files, Windows, Virtual desktops, Clipboard and Snippets](https://raw.githubusercontent.com/aymq3/skar/main/assets/screenshots/commands.png)
 
 | Try this | What happens |
 | --- | --- |
@@ -55,6 +64,15 @@ See the [command guide](COMMANDS.md) for quicklinks, emoji, font browsing, Windo
 
 ## Inside the HUD
 
+Open **Settings → Widgets & Reminders** to choose and arrange your cards. The layout below pairs a focus timer with a to-do list, system stats, and weather in the **Nord** theme.
+
+![Nord dashboard with CPU and GPU graphs, a running focus timer, Lisbon weather and a to-do list](https://raw.githubusercontent.com/aymq3/skar/main/assets/screenshots/widgets.png)
+
+Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnight, Nord, Sakura, Pastel, or Custom. Under **Behavior**, adjust hover expansion and reduced motion.
+
+<details>
+<summary><strong>Explore all HUD tools and shortcuts</strong></summary>
+
 | Feature | What you can do |
 | --- | --- |
 | Media | Control playback, follow synced lyrics, and see album art. On Windows, identify a track from player metadata or opt into AudD recognition. |
@@ -66,7 +84,9 @@ See the [command guide](COMMANDS.md) for quicklinks, emoji, font browsing, Windo
 | Notifications and agents | Review desktop alerts, enable Do Not Disturb, and see which coding tasks need attention. |
 | Microphone | Toggle mute with **Ctrl+Alt+M** on Windows or supported Linux X11 sessions. |
 
-**Settings → Appearance** includes Black, Liquid Glass, Midnight, Nord, Sakura, Pastel, and Custom themes. **Behavior** controls hover expansion and reduced motion. **Widgets & Reminders** controls card order, the ping target, focus sessions, and repeating reminders.
+You can also set the ping target, focus intervals, and repeating reminders in **Widgets & Reminders**.
+
+</details>
 
 ## Optional integrations
 
@@ -110,3 +130,11 @@ cargo test --locked
 ```
 
 Run `target/release/skar.exe` on Windows or `target/release/skar` on Linux. To install with login startup enabled, run `.\scripts\install-windows.ps1 -Autostart` in PowerShell or `bash scripts/install-linux.sh --autostart` on Linux.
+
+---
+
+<p align="center">
+  <a href="https://github.com/aymq3/skar/releases/latest">Download Skar</a> &nbsp;·&nbsp;
+  <a href="COMMANDS.md">Command guide</a> &nbsp;·&nbsp;
+  <a href="https://github.com/aymq3/skar/blob/main/LICENSE">MIT license</a>
+</p>
