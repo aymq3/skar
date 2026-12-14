@@ -3,7 +3,7 @@ use crate::config::{
     WidgetKind,
 };
 use crate::hud::icons::{paint_icon, Icon};
-use crate::hud::widgets;
+use crate::hud::{access, widgets};
 use crate::platform;
 use crate::services::{lyrics, weather};
 use crate::state::{AppStateHandle, FocusPhase, SharedState};
@@ -184,6 +184,36 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         title: "Always on top",
         section: SettingsSection::Behavior,
         keywords: "always on top fullscreen overlay float",
+    },
+    SettingMeta {
+        id: "hide_function_key",
+        title: "Hold to hide",
+        section: SettingsSection::Behavior,
+        keywords: "always on top hide shortcut keybind hotkey F8 temporary",
+    },
+    SettingMeta {
+        id: "browser_auto_hide",
+        title: "Hide over maximized browsers",
+        section: SettingsSection::Behavior,
+        keywords: "always on top browser tabs chrome firefox edge hover delay slim bar",
+    },
+    SettingMeta {
+        id: "browser_bar_length",
+        title: "Bar length",
+        section: SettingsSection::Behavior,
+        keywords: "browser slim strip notch width size",
+    },
+    SettingMeta {
+        id: "browser_bar_color",
+        title: "Bar color",
+        section: SettingsSection::Behavior,
+        keywords: "browser slim strip notch colour accent",
+    },
+    SettingMeta {
+        id: "browser_hover_seconds",
+        title: "Reveal delay",
+        section: SettingsSection::Behavior,
+        keywords: "browser slim bar hover seconds wait timer",
     },
     SettingMeta {
         id: "autostart",
@@ -1730,6 +1760,64 @@ fn draw_behavior(
         st.style_dirty = true;
         st.config.save();
     }
+    ui.add_enabled_ui(st.config.fullscreen_overlay_mode, |ui| {
+        let key = &mut st.config.hide_function_key;
+        let old = *key;
+        setting_row(ui, pal, highlight, "hide_function_key", "Hold to hide",
+            Some("Release to bring Skar back"), |ui| {
+                let label = |n| if (1..=12).contains(&n) { format!("F{n}") } else { "Off".to_owned() };
+                egui::ComboBox::from_id_salt("hide_key")
+                    .selected_text(label(*key))
+                    .width(76.0)
+                    .show_ui(ui, |ui| {
+                        for n in 0..=12 {
+                            ui.selectable_value(key, n, label(n));
+                        }
+                    });
+            });
+        if old != *key {
+            st.config.save();
+        }
+        if toggle_row(
+            ui, pal, highlight, "browser_auto_hide",
+            &mut st.config.browser_auto_hide, "Hide over maximized browsers",
+            Some("Hover directly over the slim bar to open"),
+        ) {
+            st.config.save();
+        }
+        if st.config.browser_auto_hide {
+            let cfg = &mut st.config;
+            let mut changed = false;
+            setting_row(ui, pal, highlight, "browser_bar_length", "Bar length", None, |ui| {
+                ui.spacing_mut().slider_width = 140.0;
+                changed |= ui.add(egui::Slider::new(&mut cfg.browser_bar_length, access::LENGTH)
+                    .fixed_decimals(0).suffix(" px")).changed();
+            });
+            let accent = ThemePalette::from_config(cfg.theme, cfg.pastel_palette, &cfg.custom_theme).accent;
+            let mut rgb = cfg.browser_bar_color.unwrap_or([accent.r(), accent.g(), accent.b()]);
+            setting_row(ui, pal, highlight, "browser_bar_color", "Bar color", None, |ui| {
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    cfg.browser_bar_color = Some(rgb);
+                    changed = true;
+                }
+                if ui.selectable_label(cfg.browser_bar_color.is_none(), "Theme accent").clicked() {
+                    cfg.browser_bar_color = None;
+                    changed = true;
+                }
+            });
+            setting_row(ui, pal, highlight, "browser_hover_seconds", "Reveal delay", None, |ui| {
+                ui.spacing_mut().slider_width = 140.0;
+                changed |= ui.add(egui::Slider::new(&mut cfg.browser_hover_seconds, access::DELAY)
+                    .step_by(0.05).fixed_decimals(2).suffix(" s")).changed();
+            });
+            let (preview, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+            let color = cfg.browser_bar_color.map(|[r,g,b]| Color32::from_rgb(r,g,b)).unwrap_or(accent);
+            access::paint_bar(ui.painter(), preview.center(), cfg.browser_bar_length.min(preview.width()), color);
+            if changed {
+                cfg.save();
+            }
+        }
+    });
     if toggle_row(
         ui,
         pal,

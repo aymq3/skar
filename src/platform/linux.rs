@@ -24,10 +24,11 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as WrapperExt;
 
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
-    let (conn, screen_num) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots[screen_num].root;
-    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
-    Some((reply.root_x as i32, reply.root_y as i32))
+    with_x11(|conn, screen_num| {
+        let root = conn.setup().roots[screen_num].root;
+        let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+        Some((reply.root_x as i32, reply.root_y as i32))
+    })
 }
 
 pub fn get_primary_monitor() -> MonitorGeometry {
@@ -1499,4 +1500,77 @@ mod tests {
             "Illuminate \"Deluxe\""
         );
     }
+}
+
+pub(crate) fn function_key_down(key: u8) -> bool {
+    with_x11(|conn, _| {
+        let first = conn.setup().min_keycode;
+        let count = conn.setup().max_keycode - first + 1;
+        let keys = conn.query_keymap().ok()?.reply().ok()?.keys;
+        if keys.iter().all(|&b| b == 0) {
+            return Some(false);
+        }
+        let map = conn.get_keyboard_mapping(first, count).ok()?.reply().ok()?;
+        let symbol = 0xffbd + u32::from(key); // XK_F1 through XK_F12
+        Some(
+            map.keysyms
+                .chunks(map.keysyms_per_keycode as usize)
+                .enumerate()
+                .any(|(i, syms)| {
+                    let code = i + first as usize;
+                    syms.first() == Some(&symbol) && keys[code / 8] & (1 << (code % 8)) != 0
+                }),
+        )
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn unpressed_cursor() -> Option<(i32, i32)> {
+    use x11rb::protocol::xproto::KeyButMask;
+    with_x11(|conn, screen| {
+        let root = conn.setup().roots[screen].root;
+        let p = conn.query_pointer(root).ok()?.reply().ok()?;
+        let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+        ((u16::from(p.mask) & u16::from(buttons)) == 0).then_some((p.root_x.into(), p.root_y.into()))
+    })
+}
+
+pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
+    with_x11(|conn, screen| {
+        let root = conn.setup().roots[screen].root;
+        let property = |win, name: &str| {
+            conn.get_property(false, win, intern(conn, name)?, AtomEnum::ANY, 0, 128)
+                .ok()?
+                .reply()
+                .ok()
+        };
+        let win = property(root, "_NET_ACTIVE_WINDOW")?.value32()?.next()?;
+        let states: Vec<_> = property(win, "_NET_WM_STATE")?.value32()?.collect();
+        if !states.contains(&intern(conn, "_NET_WM_STATE_MAXIMIZED_VERT")?)
+            || !states.contains(&intern(conn, "_NET_WM_STATE_MAXIMIZED_HORZ")?)
+        {
+            return Some(false);
+        }
+        let pos = conn
+            .translate_coordinates(root, win, x as i16, y as i16)
+            .ok()?
+            .reply()
+            .ok()?;
+        let size = conn.get_geometry(win).ok()?.reply().ok()?;
+        if pos.dst_x < 0
+            || pos.dst_y < 0
+            || pos.dst_x as u16 >= size.width
+            || pos.dst_y as u16 >= size.height
+        {
+            return Some(false);
+        }
+        let class = property(win, "WM_CLASS")?;
+        Some(
+            class
+                .value
+                .split(|&c| c == 0)
+                .any(|s| super::browser::browser_name(&String::from_utf8_lossy(s))),
+        )
+    })
+    .unwrap_or(false)
 }

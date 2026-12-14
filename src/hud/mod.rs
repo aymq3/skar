@@ -1,3 +1,4 @@
+mod access;
 pub mod agents_tab;
 mod backdrop;
 pub mod clipboard_tab;
@@ -34,6 +35,8 @@ pub struct SkarApp {
     state: AppStateHandle,
     active_tab: HudTab,
     monitor: MonitorGeometry,
+    access: access::Watcher,
+    passthrough: bool,
     expanded: bool,
     spring_pos: f32,
     spring_vel: f32,
@@ -87,6 +90,8 @@ impl SkarApp {
             state,
             active_tab: HudTab::Media,
             monitor,
+            access: access::Watcher::new(ctx.clone()),
+            passthrough: false,
             expanded: false,
             spring_pos: 0.0,
             spring_vel: 0.0,
@@ -208,6 +213,8 @@ impl eframe::App for SkarApp {
         let mut shape = HudShape::Notch;
         let mut top_offset = 0.0f32;
         let mut visible = true;
+        let mut mode = access::Mode::Normal;
+        let mut bar_width = 200.0;
         let mut configure_args = None;
         let mut always_on_top_pref = true;
         #[cfg(not(target_os = "windows"))]
@@ -253,9 +260,24 @@ impl eframe::App for SkarApp {
                 st.set_status("Added file(s) to shelf");
             }
 
+            let scale = ctx.pixels_per_point().max(0.5);
+            let center = (self.monitor.x + self.monitor.width / 2) as f32;
+            let top = self.monitor.y as f32;
+            bar_width = st.config.browser_bar_length.clamp(*access::LENGTH.start(), *access::LENGTH.end());
+            let zone = access::bar_zone(center, top, bar_width, scale);
+            let seconds = st.config.browser_hover_seconds.clamp(*access::DELAY.start(), *access::DELAY.end());
+            let dwell = Duration::from_millis((seconds * 1000.0).round() as u64);
+            let browser = st.config.browser_auto_hide && !st.config.pin_open;
+            let key = st.config.hide_function_key;
+            mode = self.access.mode((visible && always_on_top_pref && (browser || key != 0))
+                .then_some(access::Options { key, browser, zone, dwell }));
+
             // Global cursor screen-edge hover detection when Always on Top is disabled:
             // hovering over the notch's usual top-center location temporarily raises & opens it!
-            let mut pointer_in_shell = pointer_in_shell;
+            // Restoring hit testing need not generate a pointer event until the mouse moves.
+            let mut pointer_in_shell = pointer_in_shell || (mode == access::Mode::Reveal
+                && platform::get_cursor_pos()
+                    .is_some_and(|(x, y)| zone.contains(Pos2::new(x as f32, y as f32))));
             if !st.config.fullscreen_overlay_mode
                 && !self.expanded
                 && now.duration_since(self.last_global_cursor_at) >= Duration::from_millis(90)
@@ -306,7 +328,16 @@ impl eframe::App for SkarApp {
                 self.collapse_wait_pointer_leave = false;
                 self.hover_entered_at = None;
             }
-            if pin_just_disabled {
+            if matches!(mode, access::Mode::Hidden | access::Mode::Strip) {
+                self.expanded = false;
+                self.hover_entered_at = None;
+                self.last_hovered_at = None;
+                self.collapse_wait_pointer_leave = false;
+            } else if mode == access::Mode::Reveal && !self.expanded {
+                self.expanded = true;
+                self.last_hovered_at = Some(now);
+                self.last_state_flip_at = now;
+            } else if pin_just_disabled {
                 // Immediately collapse when the user turns off Pin Expanded (from Settings or top bar)
                 self.expanded = false;
                 self.collapse_wait_pointer_leave = true;
@@ -359,6 +390,15 @@ impl eframe::App for SkarApp {
                 }
             } else {
                 self.expanded = true;
+            }
+
+            if mode == access::Mode::Reveal && !self.expanded {
+                self.access.collapse();
+                mode = access::Mode::Strip;
+            }
+            if matches!(mode, access::Mode::Hidden | access::Mode::Strip) {
+                self.spring_pos = 0.0;
+                self.spring_vel = 0.0;
             }
 
             // Exact NotchPixel damped springs (substepped <= 8ms so dropped frames never stretch morph!)
@@ -502,7 +542,7 @@ impl eframe::App for SkarApp {
             };
             #[cfg(not(target_os = "windows"))]
             {
-                target_compact_w = compact_w;
+                target_compact_w = if mode == access::Mode::Strip { bar_width } else { compact_w };
             }
 
             // Spring compact_w smoothly so toasts / live activities morph instead of snapping!
@@ -557,6 +597,24 @@ impl eframe::App for SkarApp {
         if !visible {
             ctx.request_repaint_after(Duration::from_millis(300));
             return;
+        }
+
+        let passthrough = matches!(mode, access::Mode::Hidden | access::Mode::Strip);
+        if self.passthrough != passthrough {
+            #[cfg(target_os = "windows")]
+            if platform::windows::set_click_through(WINDOW_TITLE, passthrough) {
+                self.passthrough = passthrough;
+            } else {
+                ctx.request_repaint();
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.passthrough = passthrough;
+                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
+            }
+        }
+        if passthrough {
+            top_offset = 0.0;
         }
 
         let ear_pad = if shape == HudShape::Notch { 14.0 } else { 8.0 };
@@ -703,6 +761,35 @@ impl eframe::App for SkarApp {
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
                 .show(ctx, |ui| {
                     let avail = ui.available_rect_before_wrap();
+                    if passthrough {
+                        self.last_shell_rect = None;
+                        #[cfg(target_os = "windows")]
+                        {
+                            let left = ((win_w - bar_width) * ppp * 0.5).round() as i32;
+                            let clip = if mode == access::Mode::Hidden {
+                                [0; 4]
+                            } else {
+                                [left, 0, phys_w - left, (access::HEIGHT * ppp).ceil() as i32]
+                            };
+                            if self.last_window_clip != Some(clip)
+                                && platform::windows::set_window_clip(WINDOW_TITLE, clip)
+                            {
+                                self.last_window_clip = Some(clip);
+                            }
+                        }
+                        if mode == access::Mode::Strip {
+                            let color = st.config.browser_bar_color
+                                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                                .unwrap_or(pal.accent);
+                            access::paint_bar(
+                                ui.painter(),
+                                Pos2::new(avail.center().x, avail.top() + access::HEIGHT * 0.5),
+                                bar_width,
+                                color,
+                            );
+                        }
+                        return;
+                    }
                     let top_inset = if shape == HudShape::Notch { 0.0 } else { 2.0 };
                     let cx = avail.center().x;
                     let shell_rect = Rect::from_min_max(
@@ -981,6 +1068,7 @@ impl SkarApp {
                 .clicked()
                 {
                     st.config.pin_open = false;
+                    self.access.collapse();
                     self.expanded = false;
                     self.collapse_wait_pointer_leave = true;
                     confirm = true;

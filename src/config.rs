@@ -403,6 +403,11 @@ pub struct AppConfig {
     pub pin_open: bool,
     pub show_perf_strip_in_compact: bool,
     pub fullscreen_overlay_mode: bool,
+    pub hide_function_key: u8,
+    pub browser_auto_hide: bool,
+    pub browser_bar_length: f32,
+    pub browser_bar_color: Option<[u8; 3]>,
+    pub browser_hover_seconds: f32,
     pub weather_city: String,
     pub weather_fahrenheit: bool,
     pub focus_work_mins: u32,
@@ -458,6 +463,11 @@ impl Default for AppConfig {
             pin_open: false,
             show_perf_strip_in_compact: false,
             fullscreen_overlay_mode: true,
+            hide_function_key: 8,
+            browser_auto_hide: true,
+            browser_bar_length: 200.0,
+            browser_bar_color: None,
+            browser_hover_seconds: 0.5,
             weather_city: String::new(), // empty = auto-detect via IP
             weather_fahrenheit: false,
             focus_work_mins: 25,
@@ -662,6 +672,30 @@ mod tests {
             assert!(tabs.media);
         }
         assert!(EnabledTabs::default().all_enabled());
+    }
+
+    #[test]
+    fn always_on_top_access_defaults_and_round_trip() {
+        let mut config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.hide_function_key, 8);
+        assert!(config.browser_auto_hide);
+        assert_eq!(config.browser_bar_length, 200.0);
+        assert_eq!(config.browser_bar_color, None);
+        assert_eq!(config.browser_hover_seconds, 0.5);
+        config.browser_bar_length = 126.0;
+        config.browser_bar_color = Some([255, 80, 25]);
+        config.browser_hover_seconds = 1.2;
+        config.browser_auto_hide = false;
+        for key in [0, 9] {
+            config.hide_function_key = key;
+            let saved = serde_json::to_string(&config).unwrap();
+            let restored: AppConfig = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.hide_function_key, key);
+            assert!(!restored.browser_auto_hide);
+            assert_eq!(restored.browser_bar_length, 126.0);
+            assert_eq!(restored.browser_bar_color, Some([255, 80, 25]));
+            assert_eq!(restored.browser_hover_seconds, 1.2);
+        }
     }
 
     #[test]

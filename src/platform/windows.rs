@@ -1213,10 +1213,17 @@ mod window_clip_tests {
                 0, 0, 472, 258,
                 None, None, None, None,
             ).unwrap());
+            use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+            SetWindowLongW(hwnd.0, GWL_EXSTYLE, WS_EX_TOOLWINDOW.0 as i32);
+            assert!(set_click_through(TITLE, true));
+            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32,
+                WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
+            assert!(set_click_through(TITLE, false));
+            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32, WS_EX_TOOLWINDOW.0);
             let mut initial = RECT::default();
             GetClientRect(hwnd.0, &mut initial).unwrap();
 
-            for clip in [[116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
+            for clip in [[0, 0, 0, 0], [136, 0, 336, 4], [116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
                 assert!(set_window_clip(TITLE, clip));
                 let mut clipped = RECT::default();
                 GetWindowRgnBox(hwnd.0, &mut clipped);
@@ -1227,5 +1234,95 @@ mod window_clip_tests {
                 assert_eq!(client, initial);
             }
         }
+    }
+}
+
+// winit rewrites the entire extended style on MousePassthrough changes,
+// dropping Skar's tool-window flag. Change just the input flags instead.
+pub(crate) fn set_click_through(title: &str, enabled: bool) -> bool {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let Some(hwnd) = own_window(title) else { return false };
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let flags = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        let next = if enabled { style | flags } else { style & !flags };
+        if next != style {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
+        }
+        // A newly layered window needs an explicit opacity before it is visible.
+        if enabled && SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).is_err() {
+            return false;
+        }
+        GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 == next
+    }
+}
+
+pub(crate) fn function_key_down(key: u8) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F1};
+    unsafe { GetAsyncKeyState(i32::from(VK_F1.0) + i32::from(key) - 1) < 0 }
+}
+
+pub(crate) fn unpressed_cursor() -> Option<(i32, i32)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    };
+    if [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0.into()) < 0 })
+    {
+        return None;
+    }
+    get_cursor_pos()
+}
+
+pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, RECT},
+        System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsZoomed},
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut rect = RECT::default();
+        if !IsZoomed(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut rect).is_err()
+            || x < rect.left
+            || x >= rect.right
+            || y < rect.top
+            || y >= rect.bottom
+        {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        if result.is_err() {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        super::browser::browser_name(name)
+            || (name == "browser.exe"
+                && ["yandexbrowser", "coccoc", "centbrowser"]
+                    .iter()
+                    .any(|dir| path.split('\\').any(|part| part == *dir)))
     }
 }

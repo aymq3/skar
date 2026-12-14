@@ -41,6 +41,15 @@ Choose a package from the [latest release](https://github.com/aymq3/skar/release
 
 Updating an existing installation? Quit Skar from the tray before replacing the executable. Your preferences live outside the installation folder.
 
+### Reaching tabs under the notch
+
+With **Always on top** enabled, both options are available in **Settings → Behavior**.
+
+- **Hold to hide** makes Skar invisible and click-through while you hold **F8**. Choose F1–F12 or Off. The foreground app still receives the key.
+- **Hide over maximized browsers** leaves a thin, click-through line while a recognized browser is active and maximized over Skar. Hover directly over the rounded bar to open it. Adjust its length (40–400 px), color, and reveal delay (0.1–2 seconds, default 0.5) in Behavior. Clicking or dragging restarts the delay. Pin expanded overrides automatic hiding.
+
+Browser detection uses executable names on Windows and window classes on Linux/X11. Native Wayland windows may be unavailable to X11.
+
 ## Command palette
 
 Start typing to search, or choose a category to browse. Use <kbd>↑</kbd> and <kbd>↓</kbd> to move through results, <kbd>Enter</kbd> to run an action, and <kbd>Esc</kbd> to go back.
