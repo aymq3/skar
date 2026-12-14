@@ -1473,35 +1473,6 @@ pub fn install_app_menu_shortcut() -> Result<String, String> {
     Ok(format!("Installed App Menu entry at {}", desktop_path.display()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_gdbus_int64_without_capturing_64_prefix() {
-        assert_eq!(parse_gdbus_int64("(<int64 35226197>,)"), Some(35_226_197));
-        assert_eq!(parse_gdbus_int64("int64 234000000"), Some(234_000_000));
-        assert_eq!(parse_gdbus_int64("uint64 123456"), Some(123_456));
-    }
-
-    #[test]
-    fn parses_gdbus_strings_with_apostrophes_and_escapes() {
-        let meta = "({'xesam:title': <\"There's Nothing Holdin' Me Back\">, 'xesam:artist': <['Shawn Mendes']>, 'xesam:album': <\"Illuminate \\\"Deluxe\\\"\">},)";
-        assert_eq!(
-            extract_gvariant_string(meta, "xesam:title': <"),
-            "There's Nothing Holdin' Me Back"
-        );
-        assert_eq!(
-            extract_gvariant_string(meta, "xesam:artist': <["),
-            "Shawn Mendes"
-        );
-        assert_eq!(
-            extract_gvariant_string(meta, "xesam:album': <"),
-            "Illuminate \"Deluxe\""
-        );
-    }
-}
-
 pub(crate) fn function_key_down(key: u8) -> bool {
     with_x11(|conn, _| {
         let first = conn.setup().min_keycode;
@@ -1573,4 +1544,33 @@ pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
         )
     })
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_gdbus_int64_without_capturing_64_prefix() {
+        assert_eq!(parse_gdbus_int64("(<int64 35226197>,)"), Some(35_226_197));
+        assert_eq!(parse_gdbus_int64("int64 234000000"), Some(234_000_000));
+        assert_eq!(parse_gdbus_int64("uint64 123456"), Some(123_456));
+    }
+
+    #[test]
+    fn parses_gdbus_strings_with_apostrophes_and_escapes() {
+        let meta = "({'xesam:title': <\"There's Nothing Holdin' Me Back\">, 'xesam:artist': <['Shawn Mendes']>, 'xesam:album': <\"Illuminate \\\"Deluxe\\\"\">},)";
+        assert_eq!(
+            extract_gvariant_string(meta, "xesam:title': <"),
+            "There's Nothing Holdin' Me Back"
+        );
+        assert_eq!(
+            extract_gvariant_string(meta, "xesam:artist': <["),
+            "Shawn Mendes"
+        );
+        assert_eq!(
+            extract_gvariant_string(meta, "xesam:album': <"),
+            "Illuminate \"Deluxe\""
+        );
+    }
 }

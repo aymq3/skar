@@ -1186,57 +1186,6 @@ pub fn install_app_menu_shortcut() -> Result<String, String> {
     }
 }
 
-#[cfg(test)]
-mod window_clip_tests {
-    use super::*;
-    use windows::core::w;
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
-    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, WS_POPUP};
-
-    #[test]
-    fn clipping_the_pill_keeps_the_native_canvas_size() {
-        const TITLE: &str = "Skar window clip test";
-        struct TestWindow(HWND);
-        impl Drop for TestWindow {
-            fn drop(&mut self) {
-                let _ = unsafe { DestroyWindow(self.0) };
-            }
-        }
-
-        unsafe {
-            let hwnd = TestWindow(CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                w!("Skar window clip test"),
-                WS_POPUP,
-                0, 0, 472, 258,
-                None, None, None, None,
-            ).unwrap());
-            use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
-            SetWindowLongW(hwnd.0, GWL_EXSTYLE, WS_EX_TOOLWINDOW.0 as i32);
-            assert!(set_click_through(TITLE, true));
-            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32,
-                WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
-            assert!(set_click_through(TITLE, false));
-            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32, WS_EX_TOOLWINDOW.0);
-            let mut initial = RECT::default();
-            GetClientRect(hwnd.0, &mut initial).unwrap();
-
-            for clip in [[0, 0, 0, 0], [136, 0, 336, 4], [116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
-                assert!(set_window_clip(TITLE, clip));
-                let mut clipped = RECT::default();
-                GetWindowRgnBox(hwnd.0, &mut clipped);
-                assert_eq!([clipped.left, clipped.top, clipped.right, clipped.bottom], clip);
-
-                let mut client = RECT::default();
-                GetClientRect(hwnd.0, &mut client).unwrap();
-                assert_eq!(client, initial);
-            }
-        }
-    }
-}
-
 // winit rewrites the entire extended style on MousePassthrough changes,
 // dropping Skar's tool-window flag. Change just the input flags instead.
 pub(crate) fn set_click_through(title: &str, enabled: bool) -> bool {
@@ -1324,5 +1273,56 @@ pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
                 && ["yandexbrowser", "coccoc", "centbrowser"]
                     .iter()
                     .any(|dir| path.split('\\').any(|part| part == *dir)))
+    }
+}
+
+#[cfg(test)]
+mod window_clip_tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, WS_POPUP};
+
+    #[test]
+    fn clipping_the_pill_keeps_the_native_canvas_size() {
+        const TITLE: &str = "Skar window clip test";
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        unsafe {
+            let hwnd = TestWindow(CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Skar window clip test"),
+                WS_POPUP,
+                0, 0, 472, 258,
+                None, None, None, None,
+            ).unwrap());
+            use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+            SetWindowLongW(hwnd.0, GWL_EXSTYLE, WS_EX_TOOLWINDOW.0 as i32);
+            assert!(set_click_through(TITLE, true));
+            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32,
+                WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
+            assert!(set_click_through(TITLE, false));
+            assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32, WS_EX_TOOLWINDOW.0);
+            let mut initial = RECT::default();
+            GetClientRect(hwnd.0, &mut initial).unwrap();
+
+            for clip in [[0, 0, 0, 0], [136, 0, 336, 4], [116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
+                assert!(set_window_clip(TITLE, clip));
+                let mut clipped = RECT::default();
+                GetWindowRgnBox(hwnd.0, &mut clipped);
+                assert_eq!([clipped.left, clipped.top, clipped.right, clipped.bottom], clip);
+
+                let mut client = RECT::default();
+                GetClientRect(hwnd.0, &mut client).unwrap();
+                assert_eq!(client, initial);
+            }
+        }
     }
 }
