@@ -386,9 +386,20 @@ pub struct InGameReminder {
     pub enabled: bool,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SwitchStyle {
+    Windows,
+    Ring,
+    Fan,
+    Flip3D,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    #[cfg(windows)]
+    pub alt_tab: SwitchStyle,
     pub commands: crate::commands::Preferences,
     pub calculations: Vec<(String,String)>,
     pub theme: ThemeKind,
@@ -458,6 +469,8 @@ impl Default for AppConfig {
             shape: HudShape::Notch,
             hover_expand: true,
             reduce_motion: false,
+            #[cfg(windows)]
+            alt_tab: SwitchStyle::Windows,
             interface_sounds: false,
             controller_haptics: false,
             pin_open: false,

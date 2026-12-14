@@ -167,6 +167,13 @@ static SEARCH_INDEX: &[SettingMeta] = &[
     },
     #[cfg(target_os = "windows")]
     SettingMeta {
+        id: "alt_tab",
+        title: "Alt+Tab (WIP)",
+        section: SettingsSection::Behavior,
+        keywords: "windows task switcher alt tab ring fan flip 3d",
+    },
+    #[cfg(target_os = "windows")]
+    SettingMeta {
         id: "interface_sounds",
         title: "Interface sounds",
         section: SettingsSection::Behavior,
@@ -1725,6 +1732,30 @@ fn draw_behavior(
         "Control how the HUD responds and starts with your system.",
     );
     subsection_header(ui, pal, "Interaction");
+
+    #[cfg(windows)]
+    {
+        use crate::config::SwitchStyle::*;
+        let style = &mut st.config.alt_tab;
+        let old = *style;
+        setting_row(ui, pal, highlight, "alt_tab", "Alt+Tab (WIP)",
+            Some("Choose a style to enable Skar’s switcher."), |ui| {
+                let label = |s| match s {
+                    Windows => "Windows default", Ring => "Ring", Fan => "Fan", Flip3D => "Flip 3D",
+                };
+                egui::ComboBox::from_id_salt("alt_tab_style")
+                    .selected_text(label(*style))
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for s in [Windows, Ring, Fan, Flip3D] {
+                            ui.selectable_value(style, s, label(s));
+                        }
+                    });
+            });
+        if old != *style {
+            st.config.save();
+        }
+    }
 
     if toggle_row(
         ui,

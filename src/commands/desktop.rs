@@ -74,8 +74,8 @@ impl Window {
 
 #[derive(Clone)]
 pub struct Window {
-    handle: usize,
-    pid: u32,
+    pub(crate) handle: usize,
+    pub(crate) pid: u32,
     pub title: String,
     browser: bool,
 }

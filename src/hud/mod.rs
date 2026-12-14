@@ -15,6 +15,8 @@ pub mod notifications_tab;
 pub mod settings_tab;
 pub mod settings_window;
 mod screen_search;
+#[cfg(windows)]
+mod switcher;
 pub mod shelf_tab;
 pub mod widgets;
 
@@ -79,6 +81,8 @@ pub struct SkarApp {
     settings_win: settings_window::SettingsWindowState,
     identify_ui: identify_tab::IdentifyUi,
     search_screen: screen_search::SearchScreen,
+    #[cfg(windows)]
+    switcher: Option<switcher::Switcher>,
     body_tab: HudTab,
     tab_changed_at: Instant,
 }
@@ -134,6 +138,8 @@ impl SkarApp {
             settings_win: settings_window::SettingsWindowState::default(),
             identify_ui: identify_tab::IdentifyUi::default(),
             search_screen: screen_search::SearchScreen::default(),
+            #[cfg(windows)]
+            switcher: None,
             body_tab: HudTab::Media,
             tab_changed_at: Instant::now(),
         }
@@ -149,6 +155,19 @@ impl eframe::App for SkarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.identify_ui.poll(ctx);
         self.search_screen.show(ctx);
+        #[cfg(windows)]
+        {
+            let (style, reduced) = {
+                let st = self.state.lock().unwrap();
+                (st.config.alt_tab, st.config.reduce_motion)
+            };
+            // Leave the keyboard hook and preview workers uninitialized until opt-in.
+            if style != crate::config::SwitchStyle::Windows || self.switcher.is_some() {
+                self.switcher
+                    .get_or_insert_with(|| switcher::Switcher::new(ctx))
+                    .update(ctx, style, reduced);
+            }
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame_at).as_secs_f32().clamp(0.001, 0.25);
         self.last_frame_at = now;

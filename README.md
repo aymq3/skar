@@ -41,6 +41,14 @@ Choose a package from the [latest release](https://github.com/aymq3/skar/release
 
 Updating an existing installation? Quit Skar from the tray before replacing the executable. Your preferences live outside the installation folder.
 
+### Custom Alt+Tab on Windows (WIP)
+
+The custom switcher is **off by default**. To try it, open **Settings → Behavior → Alt+Tab (WIP)** and choose **Ring**, **Fan**, or **Flip 3D**. Select **Windows default** to turn it off again.
+
+Tap **Alt+Tab** to switch quickly. Hold **Alt** to browse previews, press **Tab** or **Shift+Tab** to cycle, then release **Alt** to switch. You can also use the arrow keys, click a card, or press **Esc** to cancel. **Reduce motion** skips the transitions.
+
+Skar takes temporary window snapshots when you switch. Minimized windows and unavailable previews show their titles. **Ctrl+Alt+Tab** with left Alt also uses Skar so the Windows switcher doesn't stay open.
+
 ### Reaching tabs under the notch
 
 With **Always on top** enabled, both options are available in **Settings → Behavior**.
