@@ -167,7 +167,7 @@ pub(super) fn agy_session(
         return LiveSession::default();
     };
     let id = agy_conversation_id(pid).or_else(|| {
-        // Only Linux can tell which files a process holds open.
+        // Some builds do not expose a conversation lock.
         (only_one && !cfg!(target_os = "linux"))
             .then(|| newest_agy_conversation(&root.join("brain"), process_start))
             .flatten()
@@ -227,8 +227,50 @@ fn agy_conversation_id(pid: u32) -> Option<String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn agy_conversation_id(_pid: u32) -> Option<String> {
-    None
+fn agy_conversation_id(pid: u32) -> Option<String> {
+    let dir = dirs::home_dir()?.join(".gemini/antigravity-cli/presence");
+    let mut locks: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "lock" {
+                return None;
+            }
+            Some((e.metadata().ok()?.modified().ok()?, path))
+        })
+        .collect();
+    locks.sort();
+    locks
+        .into_iter()
+        .find(|(_, p)| lock_owner(p, pid))
+        .and_then(|(_, p)| Some(p.file_stem()?.to_string_lossy().into_owned()))
+}
+
+// Restart Manager can identify the owner without opening the process.
+#[cfg(windows)]
+fn lock_owner(path: &Path, pid: u32) -> bool {
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::System::RestartManager::*;
+    let file = HSTRING::from(path.as_os_str());
+    let mut session = 0;
+    let mut key = [0u16; 33];
+    unsafe {
+        if RmStartSession(&mut session, 0, PWSTR(key.as_mut_ptr())).is_err() {
+            return false;
+        }
+        let mut apps = [RM_PROCESS_INFO::default(); 16];
+        let mut count = apps.len() as u32;
+        let found = RmRegisterResources(session, Some(&[PCWSTR(file.as_ptr())]), None, None)
+            .is_ok()
+            && RmGetList(session, &mut 0, &mut count, Some(apps.as_mut_ptr()), &mut 0).is_ok()
+            && apps
+                .iter()
+                .take(count as usize)
+                .any(|app| app.Process.dwProcessId == pid);
+        let _ = RmEndSession(session);
+        found
+    }
 }
 
 fn newest_agy_conversation(brain: &Path, process_start: u64) -> Option<String> {
@@ -475,6 +517,19 @@ mod tests {
     fn claude_project_folder_replaces_every_separator() {
         assert_eq!(claude_project_folder("/home/dev/my.app_2"), "-home-dev-my-app-2");
         assert_eq!(claude_project_folder(r"C:\work\app"), "C--work-app");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires Windows Restart Manager"]
+    fn windows_live_lock_owner() {
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("skar-{pid}.lock"));
+        let file = fs::File::create_new(&path).unwrap();
+        let found = lock_owner(&path, pid);
+        drop(file);
+        fs::remove_file(path).unwrap();
+        assert!(found);
     }
 
     #[test]

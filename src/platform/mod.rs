@@ -19,6 +19,10 @@ pub mod system_osd_windows;
 mod browser;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(windows)]
+mod controls_windows;
+#[cfg(windows)]
+pub(crate) mod telemetry_windows;
 #[cfg(target_os = "windows")]
 pub mod feedback;
 #[cfg(target_os = "linux")]
@@ -519,8 +523,6 @@ pub fn set_media_filter(filter: Vec<String>) {
 }
 
 /// Returns `true` if `player_name` matches any entry in the active media filter.
-/// Windows does not filter players yet, so only Linux calls this.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn is_media_player_filtered(player_name: &str) -> bool {
     let needle = player_name.trim();
     if needle.is_empty() {
@@ -539,7 +541,7 @@ pub fn wait_for_media_change(timeout: std::time::Duration) {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        std::thread::sleep(timeout);
+        windows::wait_for_media_change(timeout);
     }
 }
 
@@ -657,15 +659,9 @@ pub fn watch_volume_events(on_event: impl FnMut()) {
     {
         controls_linux::watch_volume_events(on_event);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let mut on_event = on_event;
-        // Reading the endpoint is cheap, and often enough for the pop-up to feel immediate.
-        // TODO(windows): use IAudioEndpointVolumeCallback instead of polling.
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            on_event();
-        }
+        controls_windows::watch_volume_events(on_event);
     }
 }
 
@@ -675,10 +671,9 @@ pub fn list_audio_outputs() -> Vec<crate::state::AudioOutput> {
     {
         controls_linux::list_audio_outputs()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // TODO(windows): enumerate audio render endpoints via IMMDeviceEnumerator.
-        Vec::new()
+        controls_windows::list_audio_outputs()
     }
 }
 
@@ -688,11 +683,9 @@ pub fn set_default_audio_output(id: &str) -> bool {
     {
         controls_linux::set_default_audio_output(id)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let _ = id;
-        // TODO(windows): switch default audio endpoint via IPolicyConfig.
-        false
+        controls_windows::set_default_audio_output(id)
     }
 }
 
@@ -738,10 +731,9 @@ pub fn read_wifi() -> (bool, Option<String>) {
     {
         controls_linux::read_wifi()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // TODO(windows): query Wi-Fi radio and SSID via Wlanapi.
-        (false, None)
+        controls_windows::read_wifi()
     }
 }
 
@@ -751,11 +743,9 @@ pub fn set_wifi(enabled: bool) -> bool {
     {
         controls_linux::set_wifi(enabled)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let _ = enabled;
-        // TODO(windows): toggle Wi-Fi radio via WinRT Radio / Wlanapi.
-        false
+        controls_windows::set_wifi(enabled)
     }
 }
 
@@ -765,10 +755,9 @@ pub fn read_bluetooth() -> (bool, Vec<crate::state::BluetoothDevice>) {
     {
         controls_linux::read_bluetooth()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // TODO(windows): query Bluetooth radio & connected devices via WinRT / BluetoothAPIs.
-        (false, Vec::new())
+        controls_windows::read_bluetooth()
     }
 }
 
@@ -778,11 +767,9 @@ pub fn set_bluetooth(powered: bool) -> bool {
     {
         controls_linux::set_bluetooth(powered)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let _ = powered;
-        // TODO(windows): toggle Bluetooth radio via WinRT Radio.
-        false
+        controls_windows::set_bluetooth(powered)
     }
 }
 
@@ -792,10 +779,9 @@ pub fn turn_screen_off() -> bool {
     {
         controls_linux::turn_screen_off()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // TODO(windows): SendMessage HWND_BROADCAST WM_SYSCOMMAND SC_MONITORPOWER 2.
-        false
+        controls_windows::turn_screen_off()
     }
 }
 
@@ -805,10 +791,9 @@ pub fn read_dark_mode() -> Option<bool> {
     {
         controls_linux::read_dark_mode()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // TODO(windows): read AppsUseLightTheme from HKCU Personalize.
-        None
+        controls_windows::read_dark_mode()
     }
 }
 
@@ -818,11 +803,9 @@ pub fn set_dark_mode(dark: bool) -> bool {
     {
         controls_linux::set_dark_mode(dark)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let _ = dark;
-        // TODO(windows): update AppsUseLightTheme / SystemUsesLightTheme in registry.
-        false
+        controls_windows::set_dark_mode(dark)
     }
 }
 

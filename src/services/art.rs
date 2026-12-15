@@ -294,8 +294,6 @@ pub fn fetch_album_art_async(
                 Some((tw, th, rgba, backdrop_src, blurred, primary, secondary))
             };
 
-            // Only Linux falls back to the player's app icon, so `mut` is unused elsewhere.
-            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
             let mut decoded =
                 platform::fetch_media_art_bytes(art_url.as_deref()).and_then(decode_bytes);
             #[cfg(target_os = "linux")]
@@ -304,8 +302,18 @@ pub fn fetch_album_art_async(
                     decoded = resolve_desktop_app_icon_bytes(entry).and_then(decode_bytes);
                 }
             }
-            #[cfg(not(target_os = "linux"))]
-            let _ = desktop_entry;
+            #[cfg(windows)]
+            if decoded.is_none() {
+                decoded = desktop_entry
+                    .as_deref()
+                    .and_then(|entry| {
+                        windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&entry.into())
+                            .ok()
+                    })
+                    .as_ref()
+                    .and_then(platform::windows::app_logo)
+                    .and_then(decode_bytes);
+            }
 
             if let Ok(mut st) = state.lock() {
                 if st.media.track_key() != track_key {
