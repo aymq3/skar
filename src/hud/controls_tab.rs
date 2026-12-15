@@ -6,10 +6,12 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, RichText, Sense, Stroke,
 use std::time::{Duration, Instant};
 
 const SLIDER_THROTTLE: Duration = Duration::from_millis(80);
-const OSD_SUPPRESS: Duration = Duration::from_millis(1200);
 
 #[derive(Default)]
 pub struct ControlsUiState {
+    /// Slider positions while dragging, so background readings cannot move the thumb.
+    vol_drag: Option<u8>,
+    bright_drag: Option<u8>,
     last_vol_sent: Option<Instant>,
     last_bright_sent: Option<Instant>,
 }
@@ -38,10 +40,10 @@ pub fn draw_controls_tab(
         };
         let mute_tip = if st.controls.muted { "Unmute" } else { "Mute" };
         if icon_glyph_button(ui, vol_icon, 22.0, vol_col, pal, mute_tip).clicked() {
-            system_controls::toggle_mute(state_handle);
+            system_controls::toggle_mute(st, state_handle);
         }
 
-        let mut vol = st.controls.volume;
+        let mut vol = ui_state.vol_drag.unwrap_or(st.controls.volume);
         let vol_tip = if st.controls.muted {
             format!("Volume: {}% (Muted)", vol)
         } else {
@@ -53,26 +55,26 @@ pub fn draw_controls_tab(
             pal.accent
         };
         let resp = slim_slider(ui, &mut vol, fill_col, pal, &vol_tip);
+        ui_state.vol_drag = resp.dragged().then_some(vol);
         if resp.changed() {
             st.controls.volume = vol;
-            st.controls.suppress_volume_osd_until = Some(Instant::now() + OSD_SUPPRESS);
             if ui_state
                 .last_vol_sent
                 .is_none_or(|t| t.elapsed() >= SLIDER_THROTTLE)
             {
-                system_controls::set_volume(state_handle, vol);
+                system_controls::set_volume(st, vol);
                 ui_state.last_vol_sent = Some(Instant::now());
             }
         }
         if resp.drag_stopped() || resp.clicked() {
-            st.controls.suppress_volume_osd_until = Some(Instant::now() + OSD_SUPPRESS);
-            system_controls::set_volume(state_handle, st.controls.volume);
+            system_controls::set_volume(st, vol);
             ui_state.last_vol_sent = Some(Instant::now());
         }
     });
 
     // 2. Brightness slider row (hidden when brightness is None)
-    if let Some(mut bright) = st.controls.brightness {
+    if let Some(current) = st.controls.brightness {
+        let mut bright = ui_state.bright_drag.unwrap_or(current);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -95,20 +97,19 @@ pub fn draw_controls_tab(
                 pal,
                 &tip,
             );
+            ui_state.bright_drag = resp.dragged().then_some(bright);
             if resp.changed() {
                 st.controls.brightness = Some(bright);
-                st.controls.suppress_brightness_osd_until = Some(Instant::now() + OSD_SUPPRESS);
                 if ui_state
                     .last_bright_sent
                     .is_none_or(|t| t.elapsed() >= SLIDER_THROTTLE)
                 {
-                    system_controls::set_brightness(state_handle, bright);
+                    system_controls::set_brightness(st, bright);
                     ui_state.last_bright_sent = Some(Instant::now());
                 }
             }
             if resp.drag_stopped() || resp.clicked() {
-                st.controls.suppress_brightness_osd_until = Some(Instant::now() + OSD_SUPPRESS);
-                system_controls::set_brightness(state_handle, bright);
+                system_controls::set_brightness(st, bright);
                 ui_state.last_bright_sent = Some(Instant::now());
             }
         });
@@ -132,7 +133,7 @@ pub fn draw_controls_tab(
             "Wi-Fi: Off".to_string()
         };
         if icon_tile(ui, wifi_icon, wifi_on, pal, &wifi_tip).clicked() {
-            system_controls::set_wifi(state_handle, !wifi_on);
+            system_controls::toggle_wifi(st, state_handle);
         }
 
         // Bluetooth
@@ -148,7 +149,7 @@ pub fn draw_controls_tab(
             "Bluetooth: Off".to_string()
         };
         if icon_tile(ui, Icon::Bluetooth, bt_on, pal, &bt_tip).clicked() {
-            system_controls::set_bluetooth(state_handle, !bt_on);
+            system_controls::toggle_bluetooth(st, state_handle);
         }
 
         // Do Not Disturb
@@ -183,7 +184,7 @@ pub fn draw_controls_tab(
             "Keep awake: Off"
         };
         if icon_tile(ui, Icon::Coffee, awake_on, pal, awake_tip).clicked() {
-            system_controls::toggle_keep_awake(state_handle);
+            system_controls::toggle_keep_awake(st);
         }
 
         // Screen off
@@ -199,7 +200,7 @@ pub fn draw_controls_tab(
                 "Dark mode: Off"
             };
             if icon_tile(ui, Icon::Moon, dark_on, pal, dark_tip).clicked() {
-                system_controls::toggle_dark_mode(state_handle);
+                system_controls::toggle_dark_mode(st, state_handle);
             }
         }
 
@@ -402,4 +403,79 @@ fn icon_tile(
     }
     paint_icon(ui.painter(), icon, rect.center(), 15.0, fg);
     resp.on_hover_text(tooltip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    /// The HUD draws with the state lock held, so any control that locks it again hangs the
+    /// app. Presses everything in the tab under that lock and fails if it never returns.
+    #[test]
+    fn using_every_control_while_state_is_locked_does_not_deadlock() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let state: AppStateHandle =
+                Arc::new(Mutex::new(SharedState::new(crate::config::AppConfig::default())));
+            let ctx = egui::Context::default();
+            crate::install_modern_fonts(&ctx);
+            let mut ui_state = ControlsUiState::default();
+            let mut st = state.lock().unwrap();
+            st.controls.volume = 50;
+            st.controls.brightness = Some(50);
+            st.controls.dark_mode = Some(false);
+            let pal = ThemePalette::from_config(
+                st.config.theme,
+                st.config.pastel_palette,
+                &st.config.custom_theme,
+            );
+            let mut frame = |st: &mut SharedState, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 200.0))),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        draw_controls_tab(ui, st, &state, &mut ui_state, &pal);
+                    });
+                });
+            };
+            frame(&mut st, vec![]);
+            let dnd_before = st.config.dnd_enabled;
+            // Mute, both sliders, then each 34 px tile except Do Not Disturb (it saves config).
+            let mut points = vec![Pos2::new(11.0, 15.0), Pos2::new(300.0, 15.0), Pos2::new(300.0, 44.0)];
+            points.extend([0, 1, 3, 4, 5, 6].map(|i| Pos2::new(17.0 + 42.0 * i as f32, 88.0)));
+            for pos in points {
+                for pressed in [true, false] {
+                    frame(&mut st, vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+            }
+            let c = &st.controls;
+            tx.send((
+                c.muted,
+                c.volume != 50,
+                c.brightness != Some(50),
+                c.wifi_enabled,
+                c.bluetooth_powered,
+                c.keep_awake,
+                c.dark_mode == Some(true),
+                st.config.dnd_enabled == dnd_before,
+            ))
+            .unwrap();
+        });
+        let hit = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the Controls tab deadlocked or panicked");
+        assert_eq!(hit, (true, true, true, true, true, true, true, true));
+    }
 }

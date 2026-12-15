@@ -1,3 +1,4 @@
+use super::hotkey::{self, Hotkey};
 use crate::platform::windows::{own_window, send_key_chord};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -46,10 +47,11 @@ pub fn bind(ctx: &egui::Context, index: usize) -> Option<bool> {
     Some(unsafe { SendMessageW(hwnd, REBIND, WPARAM(index), LPARAM(0)).0 != 0 })
 }
 
-pub fn bind_capture(ctx: &egui::Context, index: usize) -> Option<bool> {
+pub fn bind_capture(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
     CTX.get_or_init(|| ctx.clone());
     let hwnd = own_window("SkarTrayWindowClass")?;
-    Some(unsafe { SendMessageW(hwnd, REBIND_CAPTURE, WPARAM(index), LPARAM(0)).0 != 0 })
+    let packed = (hotkey.mods as usize) << 16 | (hotkey.key as usize & 0xffff);
+    Some(unsafe { SendMessageW(hwnd, REBIND_CAPTURE, WPARAM(packed), LPARAM(0)).0 != 0 })
 }
 
 pub fn register(hwnd: HWND, index: usize) -> LRESULT {
@@ -68,21 +70,89 @@ pub fn register(hwnd: HWND, index: usize) -> LRESULT {
     }
 }
 
-pub fn register_capture(hwnd: HWND, index: usize) -> LRESULT {
+pub fn register_capture(hwnd: HWND, packed: usize) -> LRESULT {
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_CAPTURE as i32);
-        let (mods, key) = match index {
-            1 => (HOT_KEY_MODIFIERS(0), VK_SNAPSHOT),
-            2 => (MOD_SHIFT, VK_SNAPSHOT),
-            3 => (MOD_CONTROL | MOD_ALT, VIRTUAL_KEY(0x53)),
-            4 => (MOD_WIN | MOD_SHIFT, VIRTUAL_KEY(0x53)),
-            _ => return LRESULT(1),
-        };
-        LRESULT(
-            RegisterHotKey(hwnd, HOTKEY_CAPTURE as i32, mods | MOD_NOREPEAT, key.0 as u32).is_ok()
-                as isize,
-        )
+        let (held, key) = ((packed >> 16) as u8, (packed & 0xffff) as u32);
+        if key == 0 {
+            return LRESULT(1);
+        }
+        let mut mods = MOD_NOREPEAT;
+        for (bit, flag) in [
+            (hotkey::CTRL, MOD_CONTROL),
+            (hotkey::ALT, MOD_ALT),
+            (hotkey::SHIFT, MOD_SHIFT),
+            (hotkey::SUPER, MOD_WIN),
+        ] {
+            if held & bit != 0 {
+                mods |= flag;
+            }
+        }
+        LRESULT(RegisterHotKey(hwnd, HOTKEY_CAPTURE as i32, mods, key).is_ok() as isize)
     }
+}
+
+/// What the recording hook has seen. The hook runs on the recording thread only.
+#[derive(Default)]
+struct Recording {
+    mods: u8,
+    key: Option<Hotkey>,
+    released: bool,
+}
+thread_local! {
+    static RECORDING: std::cell::RefCell<Recording> = std::cell::RefCell::default();
+}
+
+unsafe extern "system" fn record_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code < 0 {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    }
+    let vk = (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode;
+    let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let bit = match VIRTUAL_KEY(vk as u16) {
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => hotkey::CTRL,
+        VK_MENU | VK_LMENU | VK_RMENU => hotkey::ALT,
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => hotkey::SHIFT,
+        VK_LWIN | VK_RWIN => hotkey::SUPER,
+        _ => 0,
+    };
+    RECORDING.with_borrow_mut(|r| match (down, bit, r.key) {
+        (true, 0, None) => r.key = Some(Hotkey { mods: r.mods, key: vk }),
+        (false, 0, Some(hk)) if hk.key == vk => r.released = true,
+        (true, bit, _) => r.mods |= bit,
+        (false, bit, _) => r.mods &= !bit,
+    });
+    // Swallow presses so Windows doesn't act on them; releases are harmless and must pass,
+    // or a modifier held before recording would stay stuck down.
+    if down {
+        LRESULT(1)
+    } else {
+        CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+    }
+}
+
+/// Takes over the keyboard until a key is pressed. Returns `None` on Esc, cancel or timeout.
+pub fn record_key(cancel: &AtomicBool) -> Option<Hotkey> {
+    RECORDING.set(Recording::default());
+    let deadline = std::time::Instant::now() + hotkey::Recorder::TIMEOUT;
+    unsafe {
+        let hook =
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(record_hook), HINSTANCE::default(), 0).ok()?;
+        let mut msg = MSG::default();
+        while !cancel.load(Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+            && !RECORDING.with_borrow(|r| r.released)
+        {
+            // The hook is delivered while this thread pumps messages.
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = UnhookWindowsHookEx(hook);
+    }
+    let escape = Hotkey { mods: 0, key: VK_ESCAPE.0 as u32 };
+    RECORDING.take().key.filter(|hk| *hk != escape)
 }
 
 pub fn switch_desktop(right: bool) {

@@ -431,13 +431,20 @@ pub struct AppConfig {
     pub reduce_motion: bool,
     #[serde(default = "default_true")]
     pub osd_enabled: bool,
+    /// Hide the desktop's own volume/brightness pop-up while Skar runs.
+    #[serde(default)]
+    pub hide_system_osd: bool,
+    /// Desktop settings Skar changed for `hide_system_osd`, with their old values.
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    pub system_osd_changes: Vec<crate::platform::system_osd_linux::ChangedSetting>,
     pub interface_sounds: bool,
     pub controller_haptics: bool,
     pub pin_open: bool,
     pub show_perf_strip_in_compact: bool,
     pub fullscreen_overlay_mode: bool,
     pub hide_function_key: u8,
-    pub capture_shortcut: usize,
+    pub capture_shortcut: crate::commands::hotkey::Hotkey,
     pub capture_save_without_asking: bool,
     pub capture_folder: String,
     pub browser_auto_hide: bool,
@@ -501,6 +508,9 @@ impl Default for AppConfig {
             double_click_hides: true,
             reduce_motion: false,
             osd_enabled: true,
+            hide_system_osd: false,
+            #[cfg(target_os = "linux")]
+            system_osd_changes: Vec::new(),
             #[cfg(any(windows, target_os = "linux"))]
             alt_tab: SwitchStyle::Windows,
             interface_sounds: false,
@@ -509,7 +519,7 @@ impl Default for AppConfig {
             show_perf_strip_in_compact: false,
             fullscreen_overlay_mode: true,
             hide_function_key: 8,
-            capture_shortcut: 1,
+            capture_shortcut: Default::default(),
             capture_save_without_asking: false,
             capture_folder: String::new(),
             browser_auto_hide: true,

@@ -313,7 +313,41 @@ pub struct ControlsOsd {
     pub value: u8,
     pub muted: bool,
     pub battery_pct: Option<u8>,
+    /// Last change; the pop-up closes `VISIBLE_SECS` after this.
     pub started_at: Instant,
+    /// When the opening animation began. Further changes keep it, so holding a volume key
+    /// leaves the notch open instead of replaying the animation on every step.
+    pub opened_at: Instant,
+}
+
+impl ControlsOsd {
+    pub const VISIBLE_SECS: f32 = 1.50;
+    const OPEN_SECS: f32 = 0.14;
+    const CLOSE_SECS: f32 = 0.25;
+
+    pub fn age(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.started_at).as_secs_f32()
+    }
+
+    /// Linear openness: 0 closed, 1 fully open.
+    fn openness(&self, now: Instant) -> f32 {
+        let open = now.saturating_duration_since(self.opened_at).as_secs_f32() / Self::OPEN_SECS;
+        let close = (Self::VISIBLE_SECS - self.age(now)) / Self::CLOSE_SECS;
+        open.min(close).clamp(0.0, 1.0)
+    }
+
+    pub fn eased(&self, now: Instant) -> f32 {
+        1.0 - (1.0 - self.openness(now)).powi(3)
+    }
+
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.openness(now) < 1.0
+    }
+
+    /// Seconds until the closing animation starts.
+    pub fn closes_in(&self, now: Instant) -> f32 {
+        (Self::VISIBLE_SECS - Self::CLOSE_SECS - self.age(now)).max(0.01)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -337,6 +371,30 @@ pub struct ControlsState {
 }
 
 impl ControlsState {
+    /// Opens the pop-up, or updates and extends the one already showing.
+    fn show_osd(
+        &mut self,
+        kind: OsdKind,
+        value: u8,
+        muted: bool,
+        battery_pct: Option<u8>,
+        now: Instant,
+    ) {
+        // Continue from the current openness, so one caught mid-close reopens without a jump.
+        let open = self.osd.map_or(0.0, |osd| osd.openness(now));
+        let opened_at = now
+            .checked_sub(Duration::from_secs_f32(open * ControlsOsd::OPEN_SECS))
+            .unwrap_or(now);
+        self.osd = Some(ControlsOsd {
+            kind,
+            value,
+            muted,
+            battery_pct,
+            started_at: now,
+            opened_at,
+        });
+    }
+
     pub fn apply_volume_reading(
         &mut self,
         volume: u8,
@@ -354,13 +412,7 @@ impl ControlsState {
             self.volume = volume;
             self.muted = muted;
             if osd_enabled && self.suppress_volume_osd_until.is_none_or(|until| now >= until) {
-                self.osd = Some(ControlsOsd {
-                    kind: OsdKind::Volume,
-                    value: volume,
-                    muted,
-                    battery_pct: None,
-                    started_at: now,
-                });
+                self.show_osd(OsdKind::Volume, volume, muted, None, now);
             }
         }
     }
@@ -384,13 +436,7 @@ impl ControlsState {
                         .suppress_brightness_osd_until
                         .is_none_or(|until| now >= until)
                 {
-                    self.osd = Some(ControlsOsd {
-                        kind: OsdKind::Brightness,
-                        value: val,
-                        muted: false,
-                        battery_pct: None,
-                        started_at: now,
-                    });
+                    self.show_osd(OsdKind::Brightness, val, false, None, now);
                 }
             }
         }
@@ -414,26 +460,14 @@ impl ControlsState {
                 .iter()
                 .find(|d| !self.bluetooth_devices.iter().any(|prev| prev.name == d.name));
             if let Some(dev) = connected {
-                self.osd = Some(ControlsOsd {
-                    kind: OsdKind::BluetoothConnected,
-                    value: dev.battery_pct.unwrap_or(0),
-                    muted: false,
-                    battery_pct: dev.battery_pct,
-                    started_at: now,
-                });
+                self.show_osd(OsdKind::BluetoothConnected, dev.battery_pct.unwrap_or(0), false, dev.battery_pct, now);
             } else {
                 let disconnected = self
                     .bluetooth_devices
                     .iter()
                     .any(|prev| !devices.iter().any(|d| d.name == prev.name));
                 if disconnected {
-                    self.osd = Some(ControlsOsd {
-                        kind: OsdKind::BluetoothDisconnected,
-                        value: 0,
-                        muted: false,
-                        battery_pct: None,
-                        started_at: now,
-                    });
+                    self.show_osd(OsdKind::BluetoothDisconnected, 0, false, None, now);
                 }
             }
         }
@@ -994,6 +1028,42 @@ mod tests {
             ..Default::default()
         };
         assert!(kick_live.has_track());
+    }
+
+    #[test]
+    fn holding_a_volume_key_keeps_the_popup_open_without_replaying_it() {
+        let ms = Duration::from_millis;
+        let mut c = ControlsState::default();
+        let t0 = Instant::now();
+        c.apply_volume_reading(20, false, true, t0);
+        let start = t0 + ms(100);
+        c.apply_volume_reading(21, false, true, start);
+        assert_eq!(c.osd.unwrap().eased(start), 0.0, "first change opens from closed");
+
+        // A step every 50 ms for 3 s, twice as long as the pop-up normally lasts.
+        let mut now = start;
+        for step in 1..=60u8 {
+            now = start + ms(50 * step as u64);
+            let before = c.osd.unwrap().eased(now);
+            c.apply_volume_reading(21 + step, false, true, now);
+            let after = c.osd.unwrap().eased(now);
+            assert!((after - before).abs() < 0.01, "jumped {before} -> {after} at step {step}");
+            assert!(step < 3 || after == 1.0, "must stay fully open while held");
+        }
+        assert!(c.osd.unwrap().eased(now + ms(1200)) == 1.0);
+
+        // A change while it is closing reopens from where it is.
+        let closing = now + ms(1400);
+        let before = c.osd.unwrap().eased(closing);
+        assert!(before > 0.0 && before < 1.0);
+        c.apply_volume_reading(5, false, true, closing);
+        assert!((c.osd.unwrap().eased(closing) - before).abs() < 0.01);
+        assert_eq!(c.osd.unwrap().eased(closing + ms(140)), 1.0);
+
+        // Once it has closed, the next change opens it again from the start.
+        let later = closing + ms(2000);
+        c.apply_volume_reading(6, false, true, later);
+        assert_eq!(c.osd.unwrap().eased(later), 0.0);
     }
 
     #[test]

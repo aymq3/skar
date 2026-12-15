@@ -5,6 +5,7 @@ pub mod desktop;
 #[cfg(target_os = "linux")]
 #[path = "desktop_linux.rs"]
 pub mod desktop;
+pub mod hotkey;
 pub mod menu;
 
 use chrono::Local;
@@ -103,14 +104,6 @@ pub const SHORTCUTS: &[&str] = &[
     "Alt + Space",
     "Ctrl + Shift + Space",
     "Ctrl + Alt + K",
-];
-#[cfg(any(windows, target_os = "linux"))]
-pub const CAPTURE_SHORTCUTS: &[&str] = &[
-    "Off",
-    "Print Screen",
-    "Shift + Print Screen",
-    "Ctrl + Alt + S",
-    "Super + Shift + S",
 ];
 impl Default for Preferences {
     fn default() -> Self {

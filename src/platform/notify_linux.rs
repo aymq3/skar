@@ -79,6 +79,7 @@ pub fn build_notification_entry(
     let is_urgent = extract_urgency(hints);
     let desktop_entry = extract_desktop_entry(hints);
     let icon_rgba = extract_icon_rgba(hints);
+    let is_level_popup = is_level_popup(&app_icon, hints);
 
     Some(NotificationEntry {
         id,
@@ -91,7 +92,23 @@ pub fn build_notification_entry(
         icon_rgba,
         app_icon,
         replaces_key,
+        is_level_popup,
     })
+}
+
+/// Desktops announce volume and brightness keys as ordinary notifications with a `value`
+/// hint. The icon check keeps real progress notifications (downloads, updates) out.
+fn is_level_popup(app_icon: &str, hints: &HashMap<String, OwnedValue>) -> bool {
+    let is_level_icon =
+        |icon: &str| icon.contains("audio-volume") || icon.contains("display-brightness");
+    hints.contains_key("value")
+        && (is_level_icon(app_icon)
+            || ["image-path", "image_path"].iter().any(|key| {
+                hints
+                    .get(*key)
+                    .and_then(|v| <&str>::try_from(v).ok())
+                    .is_some_and(is_level_icon)
+            }))
 }
 
 pub fn strip_markup(input: &str) -> String {
@@ -322,6 +339,27 @@ mod tests {
         .unwrap();
         assert!(!normal.is_urgent);
         assert!(normal.replaces_key.is_none());
+    }
+
+    #[test]
+    fn only_volume_and_brightness_notifications_count_as_level_popups() {
+        let hints = |icon: &str, value: bool| {
+            let mut h = HashMap::new();
+            h.insert(
+                "image-path".to_string(),
+                OwnedValue::try_from(Value::from(icon)).unwrap(),
+            );
+            if value {
+                h.insert("value".to_string(), OwnedValue::from(25i32));
+            }
+            h
+        };
+        // Exactly what "Xfce volume control" sends on each key press.
+        assert!(is_level_popup("", &hints("audio-volume-low-symbolic", true)));
+        assert!(is_level_popup("", &hints("display-brightness-symbolic", true)));
+        // A download's progress and a plain message stay visible.
+        assert!(!is_level_popup("", &hints("folder-download", true)));
+        assert!(!is_level_popup("", &hints("audio-volume-low-symbolic", false)));
     }
 
     #[test]

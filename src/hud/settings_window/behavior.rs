@@ -1,14 +1,33 @@
 use super::*;
 
+/// Work the screen-capture settings have running in the background.
+#[derive(Default)]
+pub(super) struct CaptureUi {
+    folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    recorder: Option<crate::commands::hotkey::Recorder>,
+}
+
+impl CaptureUi {
+    /// Frees the keyboard when the page is left mid-recording.
+    pub(super) fn stop_recording(&mut self) {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.recorder = None;
+        }
+    }
+}
+
 pub(super) fn draw(
     ui: &mut Ui,
     st: &mut SharedState,
-    capture_folder_rx: &mut Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    capture: &mut CaptureUi,
     slider_dirty: &mut bool,
     wayland_banner_dismissed: &mut bool,
     pal: &SettingsPalette,
     highlight: Option<(&'static str, Instant)>,
 ) {
+    let capture_folder_rx = &mut capture.folder_rx;
     if let Some(rx) = capture_folder_rx.as_ref() {
         match rx.try_recv() {
             Ok(Some(path)) => {
@@ -35,29 +54,57 @@ pub(super) fn draw(
     subsection_header(ui, pal, "Screen capture");
     #[cfg(any(windows, target_os = "linux"))]
     {
-        use crate::commands::CAPTURE_SHORTCUTS;
-        let idx = &mut st.config.capture_shortcut;
-        let old = *idx;
+        use crate::commands::hotkey::{Hotkey, Recorder};
+        if let Some(result) = capture.recorder.as_ref().and_then(Recorder::poll) {
+            capture.recorder = None;
+            if let Some(hotkey) = result {
+                st.config.capture_shortcut = hotkey;
+                st.config.save();
+            }
+        }
+        let current = st.config.capture_shortcut;
+        let recording = capture.recorder.is_some();
         setting_row(
             ui,
             pal,
             highlight,
             "capture_shortcut",
             "Screen capture shortcut",
-            None,
+            Some(if recording {
+                "Press any key or combination. Esc cancels."
+            } else {
+                "Click to record any key or combination"
+            }),
             |ui| {
-                egui::ComboBox::from_id_salt("capture_shortcut_key")
-                    .selected_text(*CAPTURE_SHORTCUTS.get(*idx).unwrap_or(&"Off"))
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for (i, name) in CAPTURE_SHORTCUTS.iter().enumerate() {
-                            ui.selectable_value(idx, i, *name);
-                        }
-                    });
+                if !current.is_off()
+                    && !recording
+                    && widgets::icon_btn(
+                        ui,
+                        Icon::Close,
+                        20.0,
+                        Color32::TRANSPARENT,
+                        pal.theme_palette().text_secondary,
+                        "Turn off",
+                    )
+                    .clicked()
+                {
+                    st.config.capture_shortcut = Hotkey::OFF;
+                    st.config.save();
+                }
+                let text = if recording { "Press keys…".to_owned() } else { current.label() };
+                if ui
+                    .add(egui::Button::new(text).min_size(Vec2::new(150.0, 0.0)))
+                    .clicked()
+                {
+                    capture.recorder = (!recording).then(|| Recorder::start(ui.ctx()));
+                }
             },
         );
-        if old != *idx {
-            st.config.save();
+        if st.config.capture_shortcut.blocks_typing() {
+            ui.colored_label(
+                pal.theme_palette().warning,
+                "This key won't type anything while Skar is running.",
+            );
         }
         if st.capture_shortcut_busy {
             ui.colored_label(
@@ -333,6 +380,24 @@ pub(super) fn draw(
     ) {
         st.config.save();
     }
+    let can_hide = platform::can_hide_system_osd();
+    ui.add_enabled_ui(st.config.osd_enabled && can_hide, |ui| {
+        if toggle_row(
+            ui,
+            pal,
+            highlight,
+            "hide_system_osd",
+            &mut st.config.hide_system_osd,
+            "Hide system pop-up",
+            Some(if can_hide {
+                "Turn off the system's own volume and brightness pop-up while Skar runs"
+            } else {
+                "Your desktop has no setting for this"
+            }),
+        ) {
+            st.config.save();
+        }
+    });
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {

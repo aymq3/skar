@@ -84,7 +84,7 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-fn install_modern_fonts(ctx: &egui::Context) {
+pub(crate) fn install_modern_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
     fonts.font_data.insert(

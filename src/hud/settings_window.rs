@@ -292,6 +292,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         section: SettingsSection::Behavior,
         keywords: "osd volume mute brightness indicator notch overlay",
     },
+    SettingMeta {
+        id: "hide_system_osd",
+        title: "Hide system pop-up",
+        section: SettingsSection::Behavior,
+        keywords: "osd volume brightness system popup flyout notification xfce windows disable",
+    },
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     SettingMeta {
         id: "alt_tab",
@@ -552,7 +558,7 @@ pub struct SettingsWindowState {
     reminder_title: String,
     reminder_interval: String,
     ping_draft: Option<String>,
-    capture_folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    capture_ui: behavior::CaptureUi,
     wayland_banner_dismissed: bool,
     monitors: Vec<platform::MonitorInfo>,
     monitors_refreshed_at: Option<Instant>,
@@ -585,6 +591,9 @@ impl SettingsWindowState {
         state: &AppStateHandle,
         mon: crate::platform::MonitorGeometry,
     ) {
+        if !self.open || self.section != SettingsSection::Behavior {
+            self.capture_ui.stop_recording();
+        }
         if !self.open {
             self.position_initialized = false;
             return;
@@ -709,7 +718,7 @@ impl SettingsWindowState {
                                             behavior::draw(
                                                 ui,
                                                 &mut st,
-                                                &mut self.capture_folder_rx,
+                                                &mut self.capture_ui,
                                                 &mut self.slider_dirty,
                                                 &mut self.wayland_banner_dismissed,
                                                 &pal,

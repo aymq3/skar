@@ -12,6 +12,10 @@ pub mod linux;
 pub mod mpris_linux;
 #[cfg(target_os = "linux")]
 pub mod notify_linux;
+#[cfg(target_os = "linux")]
+pub mod system_osd_linux;
+#[cfg(target_os = "windows")]
+pub mod system_osd_windows;
 mod browser;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -194,6 +198,9 @@ pub struct NotificationEntry {
     pub icon_rgba: Option<(u32, u32, Vec<u8>)>,
     pub app_icon: String,
     pub replaces_key: Option<String>,
+    /// The desktop's own volume/brightness pop-up, not a real message.
+    #[serde(skip)]
+    pub is_level_popup: bool,
 }
 
 impl Default for NotificationEntry {
@@ -209,6 +216,7 @@ impl Default for NotificationEntry {
             icon_rgba: None,
             app_icon: String::new(),
             replaces_key: None,
+            is_level_popup: false,
         }
     }
 }
@@ -616,9 +624,10 @@ pub fn watch_volume_events(on_event: impl FnMut()) {
     #[cfg(not(target_os = "linux"))]
     {
         let mut on_event = on_event;
-        // TODO(windows): use IMMNotificationClient / IAudioEndpointVolumeCallback instead of 2 s polling.
+        // Reading the endpoint is cheap, and often enough for the pop-up to feel immediate.
+        // TODO(windows): use IAudioEndpointVolumeCallback instead of polling.
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(std::time::Duration::from_millis(250));
             on_event();
         }
     }
@@ -659,8 +668,7 @@ pub fn read_brightness() -> Option<u8> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // TODO(windows): query monitor brightness via WmiMonitorBrightness / DXVA2.
-        None
+        windows::read_brightness()
     }
 }
 
@@ -672,9 +680,19 @@ pub fn set_brightness(pct: u8) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = pct;
-        // TODO(windows): set monitor brightness via WmiMonitorBrightnessMethods / DXVA2.
-        false
+        windows::set_brightness(pct)
+    }
+}
+
+/// Whether this desktop lets Skar hide its own volume/brightness pop-up.
+pub fn can_hide_system_osd() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        system_osd_linux::supported()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
     }
 }
 

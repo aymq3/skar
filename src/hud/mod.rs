@@ -96,7 +96,8 @@ pub struct SkarApp {
     commands: command_palette::Palette,
     settings_win: settings_window::SettingsWindowState,
     search_screen: screen_search::SearchScreen,
-    last_capture_shortcut: Option<usize>,
+    last_capture_shortcut: Option<crate::commands::hotkey::Hotkey>,
+    capture_bind_tried_at: Instant,
     last_capture_options: Option<(bool, String, bool)>,
     #[cfg(any(windows, target_os = "linux"))]
     switcher: Option<switcher::Switcher>,
@@ -104,8 +105,12 @@ pub struct SkarApp {
     tab_changed_at: Instant,
 }
 
+/// Extra notch height while the volume/brightness pop-up is showing.
+const OSD_DROP: f32 = 16.0;
+
 impl SkarApp {
     pub fn new(state: AppStateHandle, ctx: &egui::Context) -> Self {
+        crate::services::set_ui_context(ctx.clone());
         let monitors = platform::list_monitors();
         let display_mode = state
             .lock()
@@ -168,6 +173,7 @@ impl SkarApp {
             settings_win: settings_window::SettingsWindowState::default(),
             search_screen: screen_search::SearchScreen::default(),
             last_capture_shortcut: None,
+            capture_bind_tried_at: now,
             last_capture_options: None,
             #[cfg(any(windows, target_os = "linux"))]
             switcher: None,
@@ -180,6 +186,7 @@ impl SkarApp {
 impl eframe::App for SkarApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::services::system_controls::stop_keep_awake();
+        crate::services::system_controls::release_system_osd(&self.state);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -189,13 +196,14 @@ impl eframe::App for SkarApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         {
-            let (capture_shortcut, save_without_asking, folder, light, mut requested) = {
+            let (capture_shortcut, capture_busy, save_without_asking, folder, light, mut requested) = {
                 let mut st = self
                     .state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 (
                     st.config.capture_shortcut,
+                    st.capture_shortcut_busy,
                     st.config.capture_save_without_asking,
                     st.config.capture_folder.clone(),
                     st.config.settings_light_mode,
@@ -213,7 +221,11 @@ impl eframe::App for SkarApp {
             }
             #[cfg(any(windows, target_os = "linux"))]
             {
-                if self.last_capture_shortcut != Some(capture_shortcut) {
+                // A taken shortcut is retried, so freeing it in the desktop's settings is enough.
+                let retry = capture_busy
+                    && self.capture_bind_tried_at.elapsed() >= Duration::from_secs(5);
+                if self.last_capture_shortcut != Some(capture_shortcut) || retry {
+                    self.capture_bind_tried_at = Instant::now();
                     if let Some(ok) = crate::commands::desktop::bind_capture(ctx, capture_shortcut)
                     {
                         self.last_capture_shortcut = Some(capture_shortcut);
@@ -221,9 +233,7 @@ impl eframe::App for SkarApp {
                             let was_busy = st.capture_shortcut_busy;
                             st.capture_shortcut_busy = !ok;
                             if !ok && !was_busy {
-                                let name = *crate::commands::CAPTURE_SHORTCUTS
-                                    .get(capture_shortcut)
-                                    .unwrap_or(&"Capture shortcut");
+                                let name = capture_shortcut.label();
                                 st.push_notification(
                                     "Screen Capture",
                                     format!("{name} is taken"),
@@ -321,6 +331,11 @@ impl eframe::App for SkarApp {
         #[cfg(not(target_os = "windows"))]
         let mut target_compact_w = 200.0f32;
         let mut compact_h = 28.0f32;
+        // The notch drops down a little while the volume/brightness pop-up is showing. The
+        // window takes the full height at once; only the drawn shape eases in and out.
+        #[cfg(not(target_os = "windows"))]
+        let mut osd_window_h = 0.0f32;
+        let mut osd_drop = 0.0f32;
         let expanded_w = EXPANDED_WIDTH;
         let target_panel_h = match self.active_tab {
             HudTab::Media => 200.0f32,
@@ -736,22 +751,32 @@ impl eframe::App for SkarApp {
             if !st.config.osd_enabled {
                 st.controls.osd = None;
             } else if let Some(osd) = st.controls.osd {
-                let age = osd.started_at.elapsed().as_secs_f32();
-                if age >= 1.50 {
+                let left = crate::state::ControlsOsd::VISIBLE_SECS - osd.age(now);
+                if left <= 0.0 {
                     st.controls.osd = None;
-                } else if st.config.reduce_motion {
-                    ctx.request_repaint_after(Duration::from_secs_f32((1.50 - age).max(0.01)));
-                } else if age < 0.14 || age >= 1.25 {
-                    is_animating = true;
                 } else {
-                    ctx.request_repaint_after(Duration::from_secs_f32((1.25 - age).max(0.01)));
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        osd_window_h = OSD_DROP;
+                    }
+                    if st.config.reduce_motion {
+                        osd_drop = OSD_DROP;
+                        ctx.request_repaint_after(Duration::from_secs_f32(left.max(0.01)));
+                    } else {
+                        osd_drop = OSD_DROP * osd.eased(now);
+                        if osd.is_animating(now) {
+                            is_animating = true;
+                        } else {
+                            ctx.request_repaint_after(Duration::from_secs_f32(osd.closes_in(now)));
+                        }
+                    }
                 }
             }
 
-            let compact_w = if st.active_toast.is_some() {
+            let compact_w = if st.controls.osd.is_some() {
+                st.config.compact_width_px.clamp(150.0, 360.0).max(260.0)
+            } else if st.active_toast.is_some() {
                 316.0
-            } else if st.controls.osd.is_some() {
-                st.config.compact_width_px.clamp(150.0, 360.0).max(204.0)
             } else {
                 let playing_now =
                     st.media.has_track() && st.media.status == PlaybackStatus::Playing;
@@ -887,7 +912,7 @@ impl eframe::App for SkarApp {
                 is_animating = true;
             }
             if settled {
-                ((target_compact_w + ear_pad * 2.0).round(), (compact_h + 10.0).round())
+                ((target_compact_w + ear_pad * 2.0).round(), (compact_h + osd_window_h + 10.0).round())
             } else {
                 ((expanded_w + ear_pad * 2.0 + 12.0).round(), (max_expanded_h + 18.0).round())
             }
@@ -966,6 +991,7 @@ impl eframe::App for SkarApp {
         // Spring-driven morph dimensions (allows subtle Apple/NotchPixel overshoot + per-tab height!)
         let eased = self.spring_pos.clamp(0.0, 1.035);
         let cur_w = self.compact_w_pos + (expanded_w - self.compact_w_pos) * eased;
+        let compact_h = compact_h + osd_drop;
         let cur_h = compact_h + (self.panel_h_pos - compact_h) * eased;
 
         let amb_c1 = Color32::from_rgb(

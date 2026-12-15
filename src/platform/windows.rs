@@ -1047,6 +1047,48 @@ pub fn toggle_mic_mute() -> Option<bool> {
     })
 }
 
+/// Calls the built-in display's brightness driver interface. Desktop monitors don't have
+/// one, so this fails there.
+fn lcd_ioctl(code: u32, input: &[u8], output: &mut [u8]) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let lcd = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(r"\\.\LCD")
+        .ok()?;
+    let mut written = 0u32;
+    unsafe {
+        windows::Win32::System::IO::DeviceIoControl(
+            HANDLE(lcd.as_raw_handle()),
+            code,
+            (!input.is_empty()).then_some(input.as_ptr().cast()),
+            input.len() as u32,
+            (!output.is_empty()).then_some(output.as_mut_ptr().cast()),
+            output.len() as u32,
+            Some(&mut written),
+            None,
+        )
+        .ok()?;
+    }
+    Some(written)
+}
+
+// DISPLAY_BRIGHTNESS is three bytes: which power source applies (1 = mains, 2 = battery,
+// 3 = both), then the mains and battery levels in percent.
+const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
+const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049c;
+
+pub fn read_brightness() -> Option<u8> {
+    let mut level = [0u8; 3];
+    let got = lcd_ioctl(IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, &[], &mut level)?;
+    (got >= 3).then(|| if level[0] == 2 { level[2] } else { level[1] }.min(100))
+}
+
+pub fn set_brightness(pct: u8) -> bool {
+    let pct = pct.min(100);
+    lcd_ioctl(IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, &[3, pct, pct], &mut []).is_some()
+}
+
 pub fn adjust_volume(steps: i32) {
     let key = if steps > 0 {
         VK_VOLUME_UP

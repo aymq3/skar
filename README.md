@@ -114,9 +114,9 @@ Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnig
 | Feature | What you can do |
 | --- | --- |
 | Media | Control playback, follow synced lyrics, and see album art. |
-| Controls | Adjust volume and brightness, switch audio outputs, toggle Wi-Fi, Bluetooth, Do Not Disturb, mic mute, keep awake, screen off, and dark mode, and view connected Bluetooth device batteries. |
+| Controls | Show a volume and brightness pop-up in the HUD (optionally hiding the system one on Windows and Xfce), adjust both, switch audio outputs, toggle Wi-Fi, Bluetooth, Do Not Disturb, mic mute, keep awake, screen off, and dark mode, and view connected Bluetooth device batteries. |
 | File shelf | Drop files onto the collapsed HUD. Start QR Share to transfer files between your computer and phone over a local network. |
-| Screen search | Press **Print Screen** (configurable in **Settings → Behavior**) or open from the HUD/tray to select part of a display, annotate (pen, arrow, rectangle, text), copy (**Ctrl+C** / **Enter**), save (**Ctrl+S**), extract text, decode a QR code, translate text, or search by image. |
+| Screen search | Press **Print Screen** (record any key or combination in **Settings → Behavior**) or open from the HUD/tray to select part of a display, annotate (pen, arrow, rectangle, text), copy (**Ctrl+C** / **Enter**), save (**Ctrl+S**), extract text, decode a QR code, translate text, or search by image. |
 | Widgets | Arrange clocks, weather, system stats, ping, battery, focus and call timers, a calculator, a photo, or a to-do list. |
 | Clipboard | Filter text, links, images, and file lists. Pin items to retain them across restarts. |
 | Downloads | Track files in Downloads. Add the optional browser bridge for transfer totals and pause, resume, and cancel controls. |

@@ -1370,18 +1370,19 @@ impl Palette {
                 }
             }
             Action::ToggleWifi => {
-                let enabled = state.lock().map(|st| st.controls.wifi_enabled).unwrap_or(false);
-                crate::services::system_controls::set_wifi(state, !enabled);
+                if let Ok(mut st) = state.lock() {
+                    crate::services::system_controls::toggle_wifi(&mut st, state);
+                }
             }
             Action::ToggleBluetooth => {
-                let powered = state
-                    .lock()
-                    .map(|st| st.controls.bluetooth_powered)
-                    .unwrap_or(false);
-                crate::services::system_controls::set_bluetooth(state, !powered);
+                if let Ok(mut st) = state.lock() {
+                    crate::services::system_controls::toggle_bluetooth(&mut st, state);
+                }
             }
             Action::KeepAwake => {
-                crate::services::system_controls::toggle_keep_awake(state);
+                if let Ok(mut st) = state.lock() {
+                    crate::services::system_controls::toggle_keep_awake(&mut st);
+                }
             }
             Action::ScreenOff => {
                 crate::services::system_controls::turn_screen_off();

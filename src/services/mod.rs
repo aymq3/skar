@@ -20,6 +20,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+static UI_CONTEXT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// Lets background services redraw the HUD at once instead of at its next idle tick.
+pub fn set_ui_context(ctx: egui::Context) {
+    let _ = UI_CONTEXT.set(ctx);
+}
+
+fn wake_ui() {
+    if let Some(ctx) = UI_CONTEXT.get() {
+        ctx.request_repaint();
+    }
+}
+
 static PENDING_NOTICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub(crate) fn queue_notice(title: impl Into<String>, body: impl Into<String>) {
@@ -121,6 +134,10 @@ pub fn start_all(state: AppStateHandle) {
                     }
                     PlatformEvent::NotificationReceived(mut entry) => {
                         if let Ok(mut st) = ev_state.lock() {
+                            // Skar's own volume/brightness pop-up already shows these.
+                            if entry.is_level_popup && st.config.osd_enabled {
+                                continue;
+                            }
                             agents::notify_from_os_notification(
                                 &mut st,
                                 &entry.app_name,

@@ -1,6 +1,7 @@
 //! X11 counterpart of the Windows palette helpers: a global shortcut, open windows,
 //! virtual desktops and paste-back. Uses EWMH hints, so it works with any
 //! standards-compliant window manager on X11 (and XWayland windows).
+use super::hotkey::{self, Hotkey};
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -45,8 +46,6 @@ pub fn capture_requested() -> bool {
 
 const SPACE: u32 = 0x20;
 const KEY_K: u32 = 0x6b;
-const KEY_S: u32 = 0x73;
-const PRINT: u32 = 0xff61;
 
 /// Shortcut choices match `commands::SHORTCUTS`.
 fn combo(index: usize) -> Option<(ModMask, u32)> {
@@ -59,15 +58,90 @@ fn combo(index: usize) -> Option<(ModMask, u32)> {
     })
 }
 
-/// Capture shortcut choices match `commands::CAPTURE_SHORTCUTS`.
-fn capture_combo(index: usize) -> Option<(ModMask, u32)> {
-    Some(match index {
-        1 => (ModMask::from(0u16), PRINT),
-        2 => (ModMask::SHIFT, PRINT),
-        3 => (ModMask::CONTROL | ModMask::M1, KEY_S),
-        4 => (ModMask::M4 | ModMask::SHIFT, KEY_S),
-        _ => return None,
-    })
+fn capture_combo(hotkey: Hotkey) -> Option<(ModMask, u32)> {
+    if hotkey.is_off() {
+        return None;
+    }
+    let mut mods = ModMask::from(0u16);
+    for (bit, mask) in MODIFIERS {
+        if hotkey.mods & bit != 0 {
+            mods |= mask;
+        }
+    }
+    Some((mods, hotkey.key))
+}
+
+const MODIFIERS: [(u8, ModMask); 4] = [
+    (hotkey::CTRL, ModMask::CONTROL),
+    (hotkey::ALT, ModMask::M1),
+    (hotkey::SHIFT, ModMask::SHIFT),
+    (hotkey::SUPER, ModMask::M4),
+];
+
+/// Shift, Ctrl, Alt, Super, AltGr and the lock keys: held, never a shortcut on their own.
+fn is_modifier(keysym: u32) -> bool {
+    matches!(keysym, 0 | 0xffe1..=0xffee | 0xff7e | 0xff7f | 0xfe03 | 0xfe11)
+}
+
+/// Takes over the keyboard until a key is pressed, so keys the desktop already uses can be
+/// recorded too. Returns `None` on Esc, cancel or timeout.
+pub fn record_key(cancel: &AtomicBool) -> Option<Hotkey> {
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen].root;
+    let first = conn.setup().min_keycode;
+    let map = conn
+        .get_keyboard_mapping(first, conn.setup().max_keycode - first + 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let per = map.keysyms_per_keycode.max(1) as usize;
+    let deadline = std::time::Instant::now() + hotkey::Recorder::TIMEOUT;
+    let waiting = || !cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline;
+    while conn
+        .grab_keyboard(false, root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)
+        .ok()?
+        .reply()
+        .ok()?
+        .status
+        != x11rb::protocol::xproto::GrabStatus::SUCCESS
+    {
+        if !waiting() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Closing the connection on return releases the keyboard.
+    while waiting() {
+        let Some(event) = conn.poll_for_event().ok()? else {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        };
+        let Event::KeyPress(press) = event else {
+            continue;
+        };
+        let at = press.detail.saturating_sub(first) as usize * per;
+        let keysym = map.keysyms.get(at).copied().unwrap_or(0);
+        if is_modifier(keysym) {
+            continue;
+        }
+        let state = u16::from(press.state);
+        let mods = MODIFIERS
+            .iter()
+            .filter(|(_, mask)| state & u16::from(*mask) != 0)
+            .fold(0, |acc, (bit, _)| acc | bit);
+        // Wait for the key to come up, or its auto-repeat would fire the new shortcut.
+        let released_by = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < released_by {
+            let keys = conn.query_keymap().ok()?.reply().ok()?.keys;
+            if keys[press.detail as usize / 8] & (1 << (press.detail % 8)) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let escape = keysym == 0xff1b && mods == 0;
+        return (!escape).then_some(Hotkey { mods, key: keysym });
+    }
+    None
 }
 
 fn grab_connection() -> Option<&'static (Arc<RustConnection>, XWindow)> {
@@ -166,8 +240,8 @@ pub fn bind(ctx: &egui::Context, index: usize) -> Option<bool> {
 }
 
 /// Registers the screen-capture shortcut. Returns `Some(false)` when another app owns it.
-pub fn bind_capture(ctx: &egui::Context, index: usize) -> Option<bool> {
-    bind_slot(ctx, &CAPTURE_BOUND, capture_combo(index))
+pub fn bind_capture(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
+    bind_slot(ctx, &CAPTURE_BOUND, capture_combo(hotkey))
 }
 
 struct Ewmh {
@@ -594,15 +668,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_combo_table() {
-        assert_eq!(capture_combo(0), None);
-        assert_eq!(capture_combo(1), Some((ModMask::from(0u16), PRINT)));
-        assert_eq!(capture_combo(2), Some((ModMask::SHIFT, PRINT)));
+    fn recorded_shortcuts_map_to_x11_keys() {
+        assert_eq!(capture_combo(Hotkey::OFF), None);
         assert_eq!(
-            capture_combo(3),
-            Some((ModMask::CONTROL | ModMask::M1, KEY_S))
+            capture_combo(Hotkey::default()),
+            Some((ModMask::from(0u16), 0xff61))
         );
-        assert_eq!(capture_combo(4), Some((ModMask::M4 | ModMask::SHIFT, KEY_S)));
-        assert_eq!(capture_combo(5), None);
+        let all = hotkey::CTRL | hotkey::ALT | hotkey::SHIFT | hotkey::SUPER;
+        assert_eq!(
+            capture_combo(Hotkey { mods: all, key: 0x73 }),
+            Some((ModMask::CONTROL | ModMask::M1 | ModMask::SHIFT | ModMask::M4, 0x73))
+        );
+        assert!(is_modifier(0xffe3) && is_modifier(0xffeb) && !is_modifier(0xff61));
     }
 }

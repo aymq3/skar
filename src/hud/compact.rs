@@ -17,74 +17,15 @@ pub fn draw_compact_bar(
     time_secs: f64,
 ) -> bool {
     let mut consumed_click = false;
-    // Active toast / in-game reminder banner
-    if let Some(toast) = st.active_toast.clone() {
-        let mut dismiss = false;
-        let mut snooze_5m = false;
-        ui.horizontal_centered(|ui| {
-            let dot_col = if toast.is_reminder {
-                pal.warning
-            } else {
-                pal.accent
-            };
-            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot_rect.center(), 3.5, dot_col);
-            let toast_right_reserve = if toast.is_reminder { 62.0 } else { 26.0 };
-            let toast_max_w = (ui.available_width() - toast_right_reserve).max(40.0);
-            ui.allocate_ui(Vec2::new(toast_max_w, ui.available_height()), |ui| {
-                ui.add(
-                    egui::Label::new(rich_semibold(&toast.title, 11.5, pal.text_primary))
-                        .truncate(),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_btn(
-                    ui,
-                    Icon::Close,
-                    18.0,
-                    pal.surface_hover,
-                    pal.text_secondary,
-                    "Dismiss",
-                )
-                .clicked()
-                {
-                    dismiss = true;
-                    consumed_click = true;
-                }
-                if toast.is_reminder
-                    && widgets::pill_button(ui, "5m", pal.surface_hover, pal.text_primary, pal)
-                        .on_hover_text("Snooze 5 min")
-                        .clicked()
-                {
-                    snooze_5m = true;
-                    dismiss = true;
-                    consumed_click = true;
-                }
-            });
-        });
-        if snooze_5m {
-            st.snoozed_reminders
-                .push((Instant::now() + Duration::from_secs(5 * 60), toast.title));
-            st.set_status("Snoozed 5 min");
-        }
-        if dismiss {
-            st.active_toast = None;
-        }
-        return consumed_click;
-    }
-
-    // Transient Volume / Brightness OSD (replaces compact centre content for ~1.5 s)
+    // Transient Volume / Brightness OSD (covers everything, even a toast, for ~1.5 s)
     if st.config.osd_enabled {
         if let Some(osd) = st.controls.osd {
-            let age = osd.started_at.elapsed().as_secs_f32();
-            if age < 1.50 {
+            let now = Instant::now();
+            if osd.age(now) < crate::state::ControlsOsd::VISIBLE_SECS {
                 let alpha = if st.config.reduce_motion {
                     1.0
                 } else {
-                    let enter = (age / 0.14).clamp(0.0, 1.0);
-                    let exit = ((1.50 - age) / 0.25).clamp(0.0, 1.0);
-                    let fade = enter.min(exit);
-                    1.0 - (1.0 - fade).powi(3)
+                    osd.eased(now)
                 };
                 ui.horizontal_centered(|ui| {
                     ui.set_opacity(alpha);
@@ -101,23 +42,24 @@ pub fn draw_compact_bar(
                                 ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
                             paint_icon(ui.painter(), icon, icon_rect.center(), 13.0, icon_col);
 
-                            let bar_w = (ui.available_width() - 4.0).max(40.0);
+                            let bar_w = (ui.available_width() - 46.0).max(40.0);
                             let (bar_alloc, _) =
                                 ui.allocate_exact_size(Vec2::new(bar_w, 12.0), egui::Sense::hover());
                             let track =
-                                Rect::from_center_size(bar_alloc.center(), Vec2::new(bar_w, 5.0));
+                                Rect::from_center_size(bar_alloc.center(), Vec2::new(bar_w, 7.0));
                             let p = ui.painter();
-                            p.rect_filled(track, 2.5, pal.toggle_off);
+                            p.rect_filled(track, 3.5, pal.toggle_off);
                             let frac = if osd.kind == OsdKind::Volume && osd.muted {
                                 0.0
                             } else {
                                 (osd.value as f32 / 100.0).clamp(0.0, 1.0)
                             };
                             if frac > 0.01 {
-                                let fill_w = (bar_w * frac).max(5.0);
-                                let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, 5.0));
-                                p.rect_filled(fill, 2.5, pal.accent);
+                                let fill_w = (bar_w * frac).max(7.0);
+                                let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, 7.0));
+                                p.rect_filled(fill, 3.5, pal.accent);
                             }
+                            ui.label(rich_semibold(format!("{}%", osd.value), 12.0, pal.text_primary));
                         }
                         OsdKind::BluetoothConnected => {
                             let (icon_rect, _) =
@@ -200,6 +142,62 @@ pub fn draw_compact_bar(
                 return false;
             }
         }
+    }
+
+    // Active toast / in-game reminder banner
+    if let Some(toast) = st.active_toast.clone() {
+        let mut dismiss = false;
+        let mut snooze_5m = false;
+        ui.horizontal_centered(|ui| {
+            let dot_col = if toast.is_reminder {
+                pal.warning
+            } else {
+                pal.accent
+            };
+            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.5, dot_col);
+            let toast_right_reserve = if toast.is_reminder { 62.0 } else { 26.0 };
+            let toast_max_w = (ui.available_width() - toast_right_reserve).max(40.0);
+            ui.allocate_ui(Vec2::new(toast_max_w, ui.available_height()), |ui| {
+                ui.add(
+                    egui::Label::new(rich_semibold(&toast.title, 11.5, pal.text_primary))
+                        .truncate(),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_btn(
+                    ui,
+                    Icon::Close,
+                    18.0,
+                    pal.surface_hover,
+                    pal.text_secondary,
+                    "Dismiss",
+                )
+                .clicked()
+                {
+                    dismiss = true;
+                    consumed_click = true;
+                }
+                if toast.is_reminder
+                    && widgets::pill_button(ui, "5m", pal.surface_hover, pal.text_primary, pal)
+                        .on_hover_text("Snooze 5 min")
+                        .clicked()
+                {
+                    snooze_5m = true;
+                    dismiss = true;
+                    consumed_click = true;
+                }
+            });
+        });
+        if snooze_5m {
+            st.snoozed_reminders
+                .push((Instant::now() + Duration::from_secs(5 * 60), toast.title));
+            st.set_status("Snoozed 5 min");
+        }
+        if dismiss {
+            st.active_toast = None;
+        }
+        return consumed_click;
     }
 
     // Apple iPhone Dynamic Island compact pill:
