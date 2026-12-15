@@ -80,18 +80,28 @@ fn fetch_weather_once(state: &AppStateHandle) -> bool {
             "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=en&format=json",
             urlencoding::encode(&configured_city)
         );
-        agent
-            .get(&geo_url)
-            .call()
+        let response = agent.get(&geo_url).call();
+        if let Err(error) = &response {
+            crate::services::log::error(format!(
+                "weather: location lookup failed: {:?}",
+                error.kind()
+            ));
+        }
+        response
             .ok()
             .and_then(|r| r.into_json::<GeoSearchResp>().ok())
             .and_then(|g| g.results)
             .and_then(|mut list| list.pop())
             .map(|item| (item.name, item.latitude, item.longitude))
     } else {
-        agent
-            .get("https://ipwho.is/")
-            .call()
+        let response = agent.get("https://ipwho.is/").call();
+        if let Err(error) = &response {
+            crate::services::log::error(format!(
+                "weather: location lookup failed: {:?}",
+                error.kind()
+            ));
+        }
+        response
             .ok()
             .and_then(|r| r.into_json::<IpWhoResp>().ok())
             .and_then(|ip| {
@@ -122,7 +132,14 @@ fn fetch_weather_once(state: &AppStateHandle) -> bool {
         lat, lon
     );
 
-    if let Ok(resp) = agent.get(&meteo_url).call() {
+    let response = agent.get(&meteo_url).call();
+    if let Err(error) = &response {
+        crate::services::log::error(format!(
+            "weather: forecast request failed: {:?}",
+            error.kind()
+        ));
+    }
+    if let Ok(resp) = response {
         if let Ok(data) = resp.into_json::<OpenMeteoResp>() {
             if let Some(cur) = data.current {
                 if WEATHER_GEN.load(Ordering::SeqCst) != my_gen {

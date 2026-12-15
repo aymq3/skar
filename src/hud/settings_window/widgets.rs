@@ -1,6 +1,17 @@
-use super::*;
-use crate::config::{WidgetConfig, WorldClock};
+use super::layout::*;
+use crate::config::{WidgetConfig, WidgetKind, WorldClock};
+use crate::hud::icons::{paint_icon, Icon};
+use crate::hud::widgets;
+use crate::services::weather;
+use crate::state::{AppStateHandle, FocusPhase, SharedState};
+use crate::theme::rich_medium;
+use crate::theme::rich_semibold;
+use egui::{Pos2, 
+    Align, Color32, CornerRadius, Frame, Layout, Rect, Response, RichText, Sense, Stroke, Ui, Vec2,
+};
+use std::net::IpAddr;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Instant;
 
 /// Drafts and background work for the widgets page, kept across frames.
 #[derive(Default)]
@@ -16,90 +27,127 @@ pub(super) struct WidgetsUi {
     drag_moved: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ui: &mut Ui,
     st: &mut SharedState,
+    state_handle: &AppStateHandle,
+    city_draft: &mut String,
     pal: &SettingsPalette,
     highlight: Option<(&'static str, Instant)>,
-    reminder_title: &mut String,
-    reminder_interval: &mut String,
-    widgets: &mut WidgetsUi,
+    widgets_ui: &mut WidgetsUi,
 ) {
-    draw_widget_settings(ui, st, pal, highlight, widgets);
-    draw_reminders(ui, st, pal, highlight, reminder_title, reminder_interval);
-}
-
-fn draw_widget_settings(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    widgets: &mut WidgetsUi,
-) {
-    page_header(
+    page_header_with_tab(
         ui,
+        st,
         pal,
-        "Widgets & Reminders",
-        "Customize the dashboard and configure its widgets.",
+        highlight,
+        "Widgets",
+        "tab_widgets",
+        |tabs| &mut tabs.widgets,
     );
 
-    let heading = ui.label(rich_semibold("Dashboard widgets", 12.5, pal.text_primary));
-    if is_highlighted(highlight, "widget_layout") {
-        if should_scroll_highlight(highlight, "widget_layout") {
-            heading.scroll_to_me(Some(Align::Min));
+    group(ui, pal, highlight, Some("Dashboard"), |g, ui| {
+        g.custom(ui, |ui| {
+            record_id("widget_layout");
+            let before = ui.available_rect_before_wrap();
+            if draw_widget_layout(ui, pal, &mut st.config.widgets.layout, widgets_ui) {
+                st.config.save();
+            }
+            let bottom = Pos2::new(before.max.x, ui.next_widget_position().y);
+            let used = Rect::from_min_max(before.min, bottom);
+            check_highlight(ui, pal, used, highlight, "widget_layout");
+        });
+    });
+
+    group(ui, pal, highlight, Some("Weather"), |g, ui| {
+        let mut submit_weather = false;
+        g.row(
+            ui,
+            "weather_city",
+            "Weather location",
+            Some("City or region for live conditions"),
+            |ui| {
+                if widgets::pill_button(
+                    ui,
+                    "Save & Refresh",
+                    pal.text_primary,
+                    pal.canvas_bg,
+                    &pal.theme_palette(),
+                )
+                .clicked()
+                {
+                    submit_weather = true;
+                }
+                let resp = widgets::sleek_input(
+                    ui,
+                    city_draft,
+                    "City or region",
+                    180.0,
+                    &pal.theme_palette(),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit_weather = true;
+                }
+            },
+        );
+
+        if submit_weather {
+            st.config.weather_city = city_draft.trim().to_string();
+            st.config.save();
+            weather::refresh_weather_now(state_handle.clone());
+            let status = if st.config.weather_city.is_empty() {
+                "Updating weather using IP location".to_string()
+            } else {
+                format!("Updating weather for {}", st.config.weather_city)
+            };
+            st.set_status(status);
         }
-        paint_highlight(ui, pal, heading.rect, highlight);
-    }
-    ui.add_space(6.0);
-    if draw_widget_layout(ui, pal, &mut st.config.widgets.layout, widgets) {
-        st.config.save();
-    }
-    ui.add_space(12.0);
-    draw_ping_target(ui, st, pal, highlight, &mut widgets.ping_draft);
-    ui.add_space(18.0);
-    draw_world_clocks(ui, st, pal, highlight, widgets);
-    ui.add_space(18.0);
-    draw_calendars(ui, st, pal, highlight, widgets);
-    ui.add_space(18.0);
-    subsection_header(ui, pal, "Telemetry & Hardware");
 
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "show_perf_strip",
-        &mut st.config.show_perf_strip_in_compact,
-        "Show telemetry strip in collapsed bar",
-        Some("Live FPS, CPU, GPU, and RAM"),
-    ) {
-        st.config.save();
-    }
+        let temp_text = match st.weather.temp_c {
+            Some(temp) if st.config.weather_fahrenheit => {
+                format!("{:.0}°F", temp * 9.0 / 5.0 + 32.0)
+            }
+            Some(temp) => format!("{:.0}°C", temp),
+            None => "--".to_string(),
+        };
+        let current_line = if st.weather.city.trim().is_empty() {
+            "Waiting for weather data...".to_string()
+        } else {
+            format!(
+                "Current: {} · {} · {}",
+                st.weather.city, st.weather.condition, temp_text
+            )
+        };
+        g.note(ui, |ui| {
+            ui.label(
+                RichText::new(current_line)
+                    .size(11.5)
+                    .color(pal.text_secondary),
+            );
+        });
 
-    let cpu_name = if st.perf.cpu_name.trim().is_empty() {
-        "Detecting...".to_string()
-    } else {
-        st.perf.cpu_name.clone()
-    };
-    value_row(ui, pal, highlight, "perf_cpu", "CPU", &cpu_name);
+        if g.toggle(
+            ui,
+            "weather_fahrenheit",
+            &mut st.config.weather_fahrenheit,
+            "Use Fahrenheit (°F)",
+            None,
+        ) {
+            st.config.save();
+        }
+    });
 
-    let gpu_name = if st.perf.gpu.name.trim().is_empty() {
-        "Detecting...".to_string()
-    } else {
-        st.perf.gpu.name.clone()
-    };
-    value_row(ui, pal, highlight, "perf_gpu", "GPU", &gpu_name);
+    group(ui, pal, highlight, Some("Clocks"), |g, ui| {
+        draw_world_clocks(g, ui, st, pal, widgets_ui);
+    });
 
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "Focus Timer");
+    group(ui, pal, highlight, Some("Calendars"), |g, ui| {
+        draw_calendars(g, ui, st, pal, widgets_ui);
+    });
 
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "focus_presets",
-        "Focus timer presets",
-        None,
-        |ui| {
+    group(ui, pal, highlight, Some("Focus timer"), |g, ui| {
+        g.row(ui, "focus_presets", "Focus timer presets", None, |ui| {
             let presets = [
                 ("25 / 5 Classic", 25_u32, 5_u32),
                 ("50 / 10 Deep", 50_u32, 10_u32),
@@ -125,8 +173,28 @@ fn draw_widget_settings(
                     st.set_status(format!("Focus preset set to {work}/{brk} min"));
                 }
             }
-        },
-    );
+        });
+    });
+
+    group(ui, pal, highlight, Some("Network"), |g, ui| {
+        draw_ping_target(g, ui, st, pal, &mut widgets_ui.ping_draft);
+    });
+
+    group(ui, pal, highlight, Some("Hardware"), |g, ui| {
+        let cpu_name = if st.perf.cpu_name.trim().is_empty() {
+            "Detecting...".to_string()
+        } else {
+            st.perf.cpu_name.clone()
+        };
+        g.value(ui, "perf_cpu", "CPU", &cpu_name);
+
+        let gpu_name = if st.perf.gpu.name.trim().is_empty() {
+            "Detecting...".to_string()
+        } else {
+            st.perf.gpu.name.clone()
+        };
+        g.value(ui, "perf_gpu", "GPU", &gpu_name);
+    });
 }
 
 enum WidgetLayoutChange {
@@ -138,7 +206,7 @@ fn draw_widget_layout(
     ui: &mut Ui,
     pal: &SettingsPalette,
     layout: &mut Vec<WidgetKind>,
-    widgets: &mut WidgetsUi,
+    widgets_ui: &mut WidgetsUi,
 ) -> bool {
     let mut change = None;
     let mut rows: Vec<(WidgetKind, Rect)> = Vec::new();
@@ -154,7 +222,7 @@ fn draw_widget_layout(
                 ));
             }
             for (index, &kind) in layout.iter().enumerate() {
-                let dragged = widgets.dragging == Some(kind);
+                let dragged = widgets_ui.dragging == Some(kind);
                 let fill = if dragged {
                     pal.hover
                 } else {
@@ -169,16 +237,19 @@ fn draw_widget_layout(
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    let mut selected = true;
-                                    if ui.checkbox(&mut selected, kind.label()).changed() {
-                                        change = Some(WidgetLayoutChange::Remove(index));
-                                    }
+                                    ui.label(rich_medium(kind.label(), 12.0, pal.text_primary));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let handle = drag_handle(ui, pal, dragged);
                                         if handle.drag_started() {
                                             drag_started = Some(kind);
                                         }
                                         drag_stopped |= handle.drag_stopped();
+                                        if mini_icon_button(ui, Icon::Close, 18.0, pal.text_secondary)
+                                            .on_hover_text("Remove")
+                                            .clicked()
+                                        {
+                                            change = Some(WidgetLayoutChange::Remove(index));
+                                        }
                                     });
                                 });
                             })
@@ -197,8 +268,7 @@ fn draw_widget_layout(
                 .into_iter()
                 .filter(|kind| !layout.contains(kind))
             {
-                let mut selected = false;
-                if ui.checkbox(&mut selected, kind.label()).changed() {
+                if add_row(ui, pal, kind.label()).clicked() {
                     change = Some(WidgetLayoutChange::Add(kind));
                 }
             }
@@ -206,11 +276,11 @@ fn draw_widget_layout(
     });
 
     if let Some(kind) = drag_started {
-        widgets.dragging = Some(kind);
-        widgets.drag_moved = false;
+        widgets_ui.dragging = Some(kind);
+        widgets_ui.drag_moved = false;
     }
     let mut moved = false;
-    if let Some(dragging) = widgets.dragging {
+    if let Some(dragging) = widgets_ui.dragging {
         let pointer_y = ui.input(|input| input.pointer.interact_pos()).map(|pos| pos.y);
         if let Some(pointer_y) = pointer_y {
             if let Some(from) = layout.iter().position(|&kind| kind == dragging) {
@@ -219,17 +289,17 @@ fn draw_widget_layout(
                 if to != from {
                     let kind = layout.remove(from);
                     layout.insert(to, kind);
-                    widgets.drag_moved = true;
+                    widgets_ui.drag_moved = true;
                 }
             }
         }
         let pointer_down = ui.input(|input| input.pointer.any_down());
         if drag_stopped || !pointer_down {
-            widgets.dragging = None;
-            moved = widgets.drag_moved;
-            widgets.drag_moved = false;
+            widgets_ui.dragging = None;
+            moved = widgets_ui.drag_moved;
+            widgets_ui.drag_moved = false;
         }
-        if widgets.dragging.is_some() {
+        if widgets_ui.dragging.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
     }
@@ -272,6 +342,29 @@ fn drag_handle(ui: &mut Ui, pal: &SettingsPalette, dragging: bool) -> Response {
     }
 }
 
+/// A widget that can be added by clicking anywhere on its row.
+fn add_row(ui: &mut Ui, pal: &SettingsPalette, label: &str) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+    let color = if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, pal.hover);
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    ui.painter().text(
+        Pos2::new(rect.min.x + 4.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        crate::theme::font_medium(12.0),
+        pal.text_primary,
+    );
+    let plus = Pos2::new(rect.max.x - 10.0, rect.center().y);
+    paint_icon(ui.painter(), Icon::Plus, plus, 12.0, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn widget_column(
     ui: &mut Ui,
     pal: &SettingsPalette,
@@ -279,8 +372,9 @@ fn widget_column(
     contents: impl FnOnce(&mut Ui),
 ) {
     Frame::new()
-        .fill(pal.sidebar_bg)
-        .corner_radius(10)
+        .fill(pal.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(8)
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -292,16 +386,16 @@ fn widget_column(
 }
 
 fn draw_ping_target(
+    g: &mut Group<'_>,
     ui: &mut Ui,
     st: &mut SharedState,
     pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
     draft: &mut Option<String>,
 ) {
     let current = st.config.widgets.ping_target;
     let draft = draft.get_or_insert_with(|| current.to_string());
     let mut apply = None;
-    setting_row(ui, pal, highlight, "ping_target", "Ping target", None, |ui| {
+    g.row(ui, "ping_target", "Ping target", None, |ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(218.0, 24.0),
             Layout::left_to_right(Align::Center),
@@ -329,37 +423,39 @@ fn draw_ping_target(
             st.config.save();
         }
     }
-    if draft.trim().parse::<IpAddr>().is_err() {
-        ui.label(rich_medium(
-            "Enter a valid IPv4 or IPv6 address.",
-            11.5,
-            pal.danger,
-        ));
-    } else {
-        ui.label(rich_medium(
-            "One probe about every 2 seconds while the Ping card is visible.",
-            11.5,
-            pal.text_secondary,
-        ));
-    }
+    g.note(ui, |ui| {
+        if draft.trim().parse::<IpAddr>().is_err() {
+            ui.label(rich_medium(
+                "Enter a valid IPv4 or IPv6 address.",
+                11.5,
+                pal.danger,
+            ));
+        } else {
+            ui.label(rich_medium(
+                "One probe about every 2 seconds while the Ping card is visible.",
+                11.5,
+                pal.text_secondary,
+            ));
+        }
+    });
 }
 
 fn draw_world_clocks(
+    g: &mut Group<'_>,
     ui: &mut Ui,
     st: &mut SharedState,
     pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    widgets: &mut WidgetsUi,
+    widgets_ui: &mut WidgetsUi,
 ) {
     let theme = pal.theme_palette();
-    if let Some(receiver) = &widgets.world_lookup {
+    if let Some(receiver) = &widgets_ui.world_lookup {
         let result = match receiver.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("Couldn't look up this city")),
         };
         if let Some(result) = result {
-            widgets.world_lookup = None;
+            widgets_ui.world_lookup = None;
             match result {
                 Ok(clock) => {
                     let duplicate = st
@@ -374,21 +470,19 @@ fn draw_world_clocks(
                         st.config.widgets.world_clocks.push(clock);
                         st.config.save();
                     }
-                    widgets.world_clock_draft.clear();
-                    widgets.world_error = None;
+                    widgets_ui.world_clock_draft.clear();
+                    widgets_ui.world_error = None;
                 }
-                Err(error) => widgets.world_error = Some(error.to_owned()),
+                Err(error) => widgets_ui.world_error = Some(error.to_owned()),
             }
         }
     }
 
     let at_max = st.config.widgets.world_clocks.len() >= WidgetConfig::MAX_WORLD_CLOCKS;
-    let busy = widgets.world_lookup.is_some();
+    let busy = widgets_ui.world_lookup.is_some();
     let mut add = false;
-    setting_row(
+    g.row(
         ui,
-        pal,
-        highlight,
         "world_clocks",
         "World clock cities",
         Some("Up to four cities or UTC offsets"),
@@ -401,7 +495,7 @@ fn draw_world_clocks(
                         |ui| {
                             let input = widgets::sleek_input(
                                 ui,
-                                &mut widgets.world_clock_draft,
+                                &mut widgets_ui.world_clock_draft,
                                 "City or UTC+2",
                                 150.0,
                                 &theme,
@@ -427,12 +521,12 @@ fn draw_world_clocks(
     );
 
     if add {
-        let query = widgets.world_clock_draft.trim().to_owned();
+        let query = widgets_ui.world_clock_draft.trim().to_owned();
         if !query.is_empty() {
             let (tx, rx) = mpsc::channel();
             let ctx = ui.ctx().clone();
-            widgets.world_lookup = Some(rx);
-            widgets.world_error = None;
+            widgets_ui.world_lookup = Some(rx);
+            widgets_ui.world_error = None;
             std::thread::spawn(move || {
                 let _ = tx.send(crate::services::world_clock::find(&query));
                 ctx.request_repaint();
@@ -440,33 +534,40 @@ fn draw_world_clocks(
         }
     }
 
-    if widgets.world_lookup.is_some() {
-        ui.label(rich_medium("Looking up…", 11.5, pal.text_secondary));
-    } else if let Some(error) = &widgets.world_error {
-        ui.label(rich_medium(error, 11.5, pal.danger));
+    if widgets_ui.world_lookup.is_some() {
+        g.note(ui, |ui| {
+            ui.label(rich_medium("Looking up…", 11.5, pal.text_secondary));
+        });
+    } else if let Some(error) = &widgets_ui.world_error {
+        g.note(ui, |ui| {
+            ui.label(rich_medium(error, 11.5, pal.danger));
+        });
     }
 
     let mut remove = None;
     for (index, clock) in st.config.widgets.world_clocks.iter().enumerate() {
-        ui.push_id(("world_clock", index), |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(rich_medium(&clock.label, 12.0, pal.text_primary)).truncate(),
-                );
-                ui.label(rich_medium(&clock.zone, 11.0, pal.text_secondary));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_btn(
-                        ui,
-                        Icon::Trash,
-                        20.0,
-                        pal.hover,
-                        pal.text_secondary,
-                        "Remove city",
-                    )
-                    .clicked()
-                    {
-                        remove = Some(index);
-                    }
+        g.custom(ui, |ui| {
+            ui.push_id(("world_clock", index), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(rich_medium(&clock.label, 12.0, pal.text_primary))
+                            .truncate(),
+                    );
+                    ui.label(rich_medium(&clock.zone, 11.0, pal.text_secondary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_btn(
+                            ui,
+                            Icon::Trash,
+                            20.0,
+                            pal.hover,
+                            pal.text_secondary,
+                            "Remove city",
+                        )
+                        .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    });
                 });
             });
         });
@@ -478,40 +579,38 @@ fn draw_world_clocks(
 }
 
 fn draw_calendars(
+    g: &mut Group<'_>,
     ui: &mut Ui,
     st: &mut SharedState,
     pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    widgets: &mut WidgetsUi,
+    widgets_ui: &mut WidgetsUi,
 ) {
     let theme = pal.theme_palette();
     let mut add = false;
-    if let Some(receiver) = &widgets.calendar_pick {
+    if let Some(receiver) = &widgets_ui.calendar_pick {
         let result = match receiver.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("File picker did not finish")),
         };
         if let Some(result) = result {
-            widgets.calendar_pick = None;
+            widgets_ui.calendar_pick = None;
             match result {
                 Ok(Some(path)) => {
-                    widgets.calendar_draft = path;
-                    widgets.calendar_error = None;
+                    widgets_ui.calendar_draft = path;
+                    widgets_ui.calendar_error = None;
                     add = true;
                 }
                 Ok(None) => {}
-                Err(error) => widgets.calendar_error = Some(error.to_owned()),
+                Err(error) => widgets_ui.calendar_error = Some(error.to_owned()),
             }
         }
     }
 
-    let picking = widgets.calendar_pick.is_some();
+    let picking = widgets_ui.calendar_pick.is_some();
     let mut choose = false;
-    setting_row(
+    g.row(
         ui,
-        pal,
-        highlight,
         "calendars",
         "Calendars",
         Some("ICS file or web address"),
@@ -522,7 +621,7 @@ fn draw_calendars(
                 |ui| {
                     let input = widgets::sleek_input(
                         ui,
-                        &mut widgets.calendar_draft,
+                        &mut widgets_ui.calendar_draft,
                         "https://… or file path",
                         160.0,
                         &theme,
@@ -559,8 +658,8 @@ fn draw_calendars(
     if choose {
         let (tx, rx) = mpsc::channel();
         let ctx = ui.ctx().clone();
-        widgets.calendar_pick = Some(rx);
-        widgets.calendar_error = None;
+        widgets_ui.calendar_pick = Some(rx);
+        widgets_ui.calendar_error = None;
         std::thread::spawn(move || {
             let _ = tx.send(pick_calendar());
             ctx.request_repaint();
@@ -568,46 +667,50 @@ fn draw_calendars(
     }
 
     if add {
-        let source = widgets.calendar_draft.trim().to_owned();
+        let source = widgets_ui.calendar_draft.trim().to_owned();
         if !source.is_empty() && !st.config.widgets.calendars.contains(&source) {
             st.config.widgets.calendars.push(source);
-            widgets.calendar_draft.clear();
-            widgets.calendar_error = None;
+            widgets_ui.calendar_draft.clear();
+            widgets_ui.calendar_error = None;
             st.config.save();
             crate::services::calendar::refresh_now();
         }
     }
 
-    if let Some(error) = &widgets.calendar_error {
-        ui.label(rich_medium(error, 11.5, pal.danger));
+    if let Some(error) = &widgets_ui.calendar_error {
+        g.note(ui, |ui| {
+            ui.label(rich_medium(error, 11.5, pal.danger));
+        });
     }
 
     let mut remove = None;
     for (index, source) in st.config.widgets.calendars.iter().enumerate() {
-        ui.push_id(("calendar", index), |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(rich_medium(calendar_name(source), 12.0, pal.text_primary))
-                        .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_btn(
-                        ui,
-                        Icon::Trash,
-                        20.0,
-                        pal.hover,
-                        pal.text_secondary,
-                        "Remove calendar",
-                    )
-                    .clicked()
-                    {
-                        remove = Some(index);
-                    }
+        g.custom(ui, |ui| {
+            ui.push_id(("calendar", index), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(rich_medium(calendar_name(source), 12.0, pal.text_primary))
+                            .truncate(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_btn(
+                            ui,
+                            Icon::Trash,
+                            20.0,
+                            pal.hover,
+                            pal.text_secondary,
+                            "Remove calendar",
+                        )
+                        .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    });
                 });
+                if let Some(error) = st.calendar.errors.get(source) {
+                    ui.label(rich_medium(*error, 11.0, pal.danger));
+                }
             });
-            if let Some(error) = st.calendar.errors.get(source) {
-                ui.label(rich_medium(*error, 11.0, pal.danger));
-            }
         });
     }
     if let Some(index) = remove {
@@ -651,133 +754,9 @@ fn pick_calendar() -> Result<Option<String>, &'static str> {
         .map_err(|_| "Calendar path is not valid Unicode")
 }
 
-fn draw_reminders(
-    ui: &mut Ui,
-    st: &mut SharedState,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    title: &mut String,
-    interval: &mut String,
-) {
-    ui.add_space(6.0);
-    subsection_header(ui, pal, "In-Game Reminders");
-    let theme = pal.theme_palette();
-    let mut add = false;
-    setting_row(
-        ui,
-        pal,
-        highlight,
-        "in_game_reminders",
-        "Add reminder",
-        Some("Repeat at a set interval"),
-        |ui| {
-            add = widgets::pill_button(ui, "Add", pal.active_nav, pal.text_primary, &theme)
-                .clicked();
-            let minutes = widgets::sleek_input(ui, interval, "30m", 48.0, &theme);
-            let name = widgets::sleek_input(ui, title, "Reminder title", 144.0, &theme);
-            add |= (minutes.lost_focus() || name.lost_focus())
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        },
-    );
-
-    let mut changed = false;
-    if add {
-        if title.trim().is_empty() {
-            st.set_status("Enter a reminder title first");
-        } else if let Some(interval_minutes) = parse_minutes(interval) {
-            st.config.reminders.push(InGameReminder {
-                id: format!("rem-{}", chrono::Local::now().timestamp_millis()),
-                title: title.trim().to_owned(),
-                interval_minutes,
-                enabled: true,
-            });
-            title.clear();
-            interval.clear();
-            changed = true;
-        } else {
-            st.set_status("Enter an interval like 30m or 2h");
-        }
-    }
-
-    let mut remove = None;
-    for (index, reminder) in st.config.reminders.iter_mut().enumerate() {
-        ui.push_id(&reminder.id, |ui| {
-            ui.horizontal(|ui| {
-                changed |= widgets::ios_switch(ui, &mut reminder.enabled, &theme).changed();
-                ui.add(
-                    egui::Label::new(rich_medium(&reminder.title, 12.0, pal.text_primary))
-                        .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_btn(
-                        ui,
-                        Icon::Trash,
-                        20.0,
-                        pal.hover,
-                        pal.text_secondary,
-                        "Remove reminder",
-                    )
-                    .clicked()
-                    {
-                        remove = Some(index);
-                    }
-                    ui.label(rich_medium(
-                        format!("{} min", reminder.interval_minutes),
-                        11.0,
-                        pal.text_secondary,
-                    ));
-                });
-            });
-        });
-    }
-    if let Some(index) = remove {
-        st.config.reminders.remove(index);
-        changed = true;
-    }
-    if changed {
-        st.config.save();
-    }
-}
-
-/// Reads `45`, `30m`, `2h` or `1h 30m`. Blank means the 30 minutes shown as the hint.
-fn parse_minutes(text: &str) -> Option<u32> {
-    let text: String = text.to_lowercase().split_whitespace().collect();
-    if text.is_empty() {
-        return Some(30);
-    }
-    let (hours, minutes) = text.split_once('h').unwrap_or(("0", &text));
-    let minutes = match minutes.strip_suffix('m').unwrap_or(minutes) {
-        "" if text.contains('h') => 0,
-        minutes => minutes.parse::<u32>().ok()?,
-    };
-    let total = hours.parse::<u32>().ok()?.checked_mul(60)?.checked_add(minutes)?;
-    (total > 0).then_some(total)
-}
-
-fn value_row(
-    ui: &mut Ui,
-    pal: &SettingsPalette,
-    highlight: Option<(&'static str, Instant)>,
-    id: &'static str,
-    title: &str,
-    value: &str,
-) {
-    setting_row(ui, pal, highlight, id, title, None, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(value)
-                    .size(11.5)
-                    .monospace()
-                    .color(pal.text_secondary),
-            )
-            .truncate(),
-        );
-    });
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{calendar_name, drop_index, parse_minutes};
+    use super::{calendar_name, drop_index};
     use egui::{Pos2, Rect, Vec2};
 
     #[test]
@@ -807,21 +786,5 @@ mod tests {
             calendar_name("https://user:pass@example.com:8443/a.ics"),
             "example.com"
         );
-    }
-
-    #[test]
-    fn reads_reminder_intervals() {
-        for (text, minutes) in [
-            ("", Some(30)),
-            ("45", Some(45)),
-            ("30m", Some(30)),
-            ("2h", Some(120)),
-            ("1h 30m", Some(90)),
-            ("0", None),
-            ("m", None),
-            ("soon", None),
-        ] {
-            assert_eq!(parse_minutes(text), minutes, "{text}");
-        }
     }
 }

@@ -18,6 +18,8 @@ pub const REBIND: u32 = WM_USER + 43;
 pub const HOTKEY: usize = 14;
 pub const REBIND_CAPTURE: u32 = WM_USER + 44;
 pub const HOTKEY_CAPTURE: usize = 15;
+pub const REBIND_MIC: u32 = WM_USER + 45;
+pub const HOTKEY_MIC: usize = 16;
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 static TOGGLE: AtomicBool = AtomicBool::new(false);
 static CAPTURE_TOGGLE: AtomicBool = AtomicBool::new(false);
@@ -48,10 +50,18 @@ pub fn bind(ctx: &egui::Context, index: usize) -> Option<bool> {
 }
 
 pub fn bind_capture(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
+    bind_recorded(ctx, REBIND_CAPTURE, hotkey)
+}
+
+pub fn bind_mic(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
+    bind_recorded(ctx, REBIND_MIC, hotkey)
+}
+
+fn bind_recorded(ctx: &egui::Context, message: u32, hotkey: Hotkey) -> Option<bool> {
     CTX.get_or_init(|| ctx.clone());
     let hwnd = own_window("SkarTrayWindowClass")?;
     let packed = (hotkey.mods as usize) << 16 | (hotkey.key as usize & 0xffff);
-    Some(unsafe { SendMessageW(hwnd, REBIND_CAPTURE, WPARAM(packed), LPARAM(0)).0 != 0 })
+    Some(unsafe { SendMessageW(hwnd, message, WPARAM(packed), LPARAM(0)).0 != 0 })
 }
 
 pub fn register(hwnd: HWND, index: usize) -> LRESULT {
@@ -64,15 +74,19 @@ pub fn register(hwnd: HWND, index: usize) -> LRESULT {
             4 => (MOD_CONTROL | MOD_ALT, VIRTUAL_KEY(0x4b)),
             _ => return LRESULT(1),
         };
-        LRESULT(
-            RegisterHotKey(hwnd, HOTKEY as i32, mods | MOD_NOREPEAT, key.0 as u32).is_ok() as isize,
-        )
+        let registered =
+            RegisterHotKey(hwnd, HOTKEY as i32, mods | MOD_NOREPEAT, key.0 as u32).is_ok();
+        if !registered {
+            crate::services::log::error("shortcuts: palette hotkey registration failed");
+        }
+        LRESULT(registered as isize)
     }
 }
 
-pub fn register_capture(hwnd: HWND, packed: usize) -> LRESULT {
+/// Registers a recorded shortcut under `id`, replacing the last one.
+pub fn register_recorded(hwnd: HWND, id: usize, packed: usize) -> LRESULT {
     unsafe {
-        let _ = UnregisterHotKey(hwnd, HOTKEY_CAPTURE as i32);
+        let _ = UnregisterHotKey(hwnd, id as i32);
         let (held, key) = ((packed >> 16) as u8, (packed & 0xffff) as u32);
         if key == 0 {
             return LRESULT(1);
@@ -88,7 +102,11 @@ pub fn register_capture(hwnd: HWND, packed: usize) -> LRESULT {
                 mods |= flag;
             }
         }
-        LRESULT(RegisterHotKey(hwnd, HOTKEY_CAPTURE as i32, mods, key).is_ok() as isize)
+        let registered = RegisterHotKey(hwnd, id as i32, mods, key).is_ok();
+        if !registered {
+            crate::services::log::error("shortcuts: recorded hotkey registration failed");
+        }
+        LRESULT(registered as isize)
     }
 }
 
@@ -174,8 +192,16 @@ pub fn previous_window() -> Option<Window> {
 
 impl Window {
     pub fn paste_if_focused(&self) {
-        if self.focus() && unsafe { GetForegroundWindow().0 as usize } == self.handle {
-            send_key_chord(&[VK_CONTROL, VIRTUAL_KEY(0x56)]);
+        if !self.focus() {
+            return;
+        }
+        // The switch can finish after SetForegroundWindow returns.
+        for _ in 0..10 {
+            if unsafe { GetForegroundWindow().0 as usize } == self.handle {
+                send_key_chord(&[VK_CONTROL, VIRTUAL_KEY(0x56)]);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
     }
 }
@@ -267,11 +293,15 @@ pub fn tabs(ctx: egui::Context) -> Tabs {
     let (tx, names) = mpsc::channel();
     let (select, rx) = mpsc::channel::<usize>();
     std::thread::spawn(move || unsafe {
-        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            return;
+        let done = ctx.clone();
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
+            let _ = tab_worker(ctx, tx, rx);
+            CoUninitialize();
+        } else {
+            drop(tx);
         }
-        let _ = tab_worker(ctx, tx, rx);
-        CoUninitialize();
+        // Without this a failure would leave the list on "Searching…".
+        done.request_repaint_of(egui::ViewportId::ROOT);
     });
     Tabs { names, select }
 }
@@ -313,7 +343,7 @@ unsafe fn tab_worker(
         }
     }
     if tx.send(names).is_ok() {
-        ctx.request_repaint();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
         if let Ok(i) = rx.recv() {
             if let Some(pattern) = patterns.get(i) {
                 pattern.Select()?;

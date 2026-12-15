@@ -1,0 +1,76 @@
+_version: 1
+
+hud:
+  tabs:
+    media: Media
+    controls: Controls
+    shelf: Shelf
+    clipboard: Clipboard
+    widgets: Widgets
+    launcher: Apps
+    downloads: Downloads
+    recording: Recording
+    agents: AI agents
+    notifications: Notifications
+    settings: Style
+  search_screen: Search screen
+  collapse: Collapse
+  settings: Settings
+  pin: Pin Open
+  unpin: Unpin
+  toggle_mic_mute: Toggle mic mute
+  all_tabs_hidden: All tabs are hidden
+  no_tabs_hint: Turn tabs back on in Settings
+  open_settings: Open Settings
+
+toast:
+  dismiss: Dismiss
+  snooze_5m: Snooze 5 min
+
+settings:
+  general: General
+  features: Features
+  look: Appearance
+  position: Position & size
+  bar: Collapsed bar
+  opening: Opening & hiding
+  system: System
+  media: Media
+  controls: Controls
+  capture: Capture & recording
+  files: Files & clipboard
+  widgets: Widgets
+  commands: Apps & palette
+  agents: AI agents
+  notifications: Notifications
+  wayland_top: Other places need an X11 session
+
+help:
+  title: Help
+  tools: Linux tools
+  tools_ready: Everything Skar uses is installed
+  tool_recommended: Recommended
+  tool_optional: Optional
+  command_copied: Command copied. Paste it in a terminal
+  report: Report a problem
+  report_note: Zip the logs, system details and redacted settings
+  report_create: Create
+  report_creating: Creating…
+  report_saved: Report saved
+  report_failed: Couldn't create the report
+  setup: Run setup again
+  setup_start: Start
+
+setup:
+  place: Where should Skar sit?
+  place_note: Pick a spot on your screen and a shape.
+  theme: Pick a theme
+  theme_note: More colors are in Settings.
+  tabs: Choose your tabs
+  tabs_note: Hidden tabs can come back any time.
+  tools: Linux tools
+  tools_note: Some features need these. Copy a command to install one.
+  shape: Shape
+  back: Back
+  next: Next
+  finish: Finish

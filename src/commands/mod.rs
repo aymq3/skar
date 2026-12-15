@@ -208,6 +208,22 @@ pub struct Item {
     pub source: Source,
     pub name: String,
     pub path: PathBuf,
+    /// What an app says about itself.
+    pub note: String,
+}
+
+/// Whether a file of any type can be run directly. Windows goes by extension instead.
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
@@ -217,12 +233,16 @@ fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
             return;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "AppData") {
+        if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "AppData" | "__pycache__" | "venv") {
             continue;
         }
         let Ok(ty) = e.file_type() else { continue };
         let path = e.path();
-        if ty.is_symlink() {
+        // Flatpak exports its desktop entries as links, and some distributions link fonts.
+        let linked_file = ty.is_symlink()
+            && matches!(source, Apps | Fonts)
+            && path.metadata().is_ok_and(|m| m.is_file());
+        if ty.is_symlink() && !linked_file {
             continue;
         }
         if ty.is_dir() {
@@ -236,14 +256,15 @@ fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        if !ty.is_file()
+        if !(ty.is_file() || linked_file)
             || (source == Apps && !matches!(ext.as_str(), "lnk" | "desktop"))
             || (source == Fonts && !matches!(ext.as_str(), "otf" | "ttf" | "ttc"))
         {
             continue;
         }
+        let mut note = String::new();
         let name = if source == Scripts {
-            if !matches!(ext.as_str(), "py" | "ps1" | "js" | "sh") {
+            if !matches!(ext.as_str(), "py" | "ps1" | "js" | "sh") && !executable(&path) {
                 continue;
             }
             use std::io::Read;
@@ -261,29 +282,30 @@ fn visit(dir: &Path, source: Source, depth: u8, items: &mut Vec<Item>) {
         } else if source == Files {
             name
         } else if source == Apps && ext == "desktop" {
-            match desktop_entry_name(&path) {
-                Some(title) => title,
-                None => continue,
-            }
+            // Hidden entries stay unnamed until `index` has let them override others.
+            let (name, comment) = desktop_entry(&path).unwrap_or_default();
+            note = comment;
+            name
         } else {
             path.file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string()
         };
-        items.push(Item { source, name, path });
+        items.push(Item { source, name, path, note });
     }
 }
 
-/// Display name of a launchable freedesktop entry, or `None` for hidden entries.
-fn desktop_entry_name(path: &Path) -> Option<String> {
+/// Name and comment of a launchable freedesktop entry, or `None` for hidden entries.
+fn desktop_entry(path: &Path) -> Option<(String, String)> {
     let text = std::fs::read_to_string(path).ok()?;
     parse_desktop_entry(&text)
 }
 
-fn parse_desktop_entry(text: &str) -> Option<String> {
+fn parse_desktop_entry(text: &str) -> Option<(String, String)> {
     let mut in_entry = false;
     let mut name = None;
+    let mut comment = String::new();
     let mut kind_ok = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -303,10 +325,11 @@ fn parse_desktop_entry(text: &str) -> Option<String> {
             ("NoDisplay" | "Hidden", "true") => return None,
             ("Type", kind) => kind_ok = kind == "Application",
             ("Name", v) if !v.is_empty() => name = Some(v.to_string()),
+            ("Comment", v) => comment = v.to_string(),
             _ => {}
         }
     }
-    name.filter(|_| kind_ok)
+    name.filter(|_| kind_ok).map(|name| (name, comment))
 }
 
 fn script_title(header: &str) -> Option<String> {
@@ -348,20 +371,29 @@ pub fn preview(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    let mut text = format!("{}\n{} bytes\n", path.display(), meta.len());
+    // The first line describes the file; the excerpt follows.
+    let mut text = crate::hud::widgets::fmt_size(meta.len());
     if let Ok(date) = meta.modified() {
         text.push_str(&format!(
-            "Modified {}\n",
-            chrono::DateTime::<Local>::from(date).format("%Y-%m-%d %H:%M")
+            "  ·  {}",
+            chrono::DateTime::<Local>::from(date).format("%d %b %Y, %H:%M")
         ));
     }
+    text.push('\n');
     let mut buf = Vec::new();
     file.take(16384)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
-    if !buf.contains(&0) {
-        text.push('\n');
-        text.push_str(&String::from_utf8_lossy(&buf));
+    // A character cut off by the limit is fine; anything else invalid means it isn't text.
+    let readable = match std::str::from_utf8(&buf) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => "",
+    };
+    if !readable.contains('\0') {
+        text.push_str(readable);
     }
     Ok(text)
 }
@@ -413,6 +445,16 @@ pub fn index(p: &Preferences, source: Source) -> Vec<Item> {
                     roots.push(dir.join("flatpak/exports/share/applications"));
                 }
             }
+            if source == Fonts {
+                roots.extend(dirs::home_dir().map(|dir| dir.join(".fonts")));
+            }
+            if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
+                roots.extend(
+                    std::env::split_paths(&dirs)
+                        .filter(|dir| dir.is_absolute())
+                        .map(|dir| dir.join(subdir)),
+                );
+            }
             roots.push(Path::new("/usr/local/share").join(subdir));
             roots.push(Path::new("/usr/share").join(subdir));
             if source == Apps {
@@ -423,6 +465,8 @@ pub fn index(p: &Preferences, source: Source) -> Vec<Item> {
         _ => {}
     }
     let mut items = vec![];
+    let mut scanned = std::collections::HashSet::new();
+    roots.retain(|root| scanned.insert(root.clone()));
     for root in roots {
         visit(
             &root,
@@ -438,7 +482,9 @@ pub fn index(p: &Preferences, source: Source) -> Vec<Item> {
     // A user .desktop file overrides the system one with the same file name.
     if source == Apps {
         let mut seen = std::collections::HashSet::new();
-        items.retain(|i| seen.insert(i.path.file_name().map(|f| f.to_os_string())));
+        items.retain(|i| {
+            seen.insert(i.path.file_name().map(|f| f.to_os_string())) && !i.name.is_empty()
+        });
     }
     items.sort_by_cached_key(|v| v.name.to_lowercase());
     items.dedup_by(|a, b| a.path == b.path);
@@ -481,7 +527,13 @@ pub fn script(value: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let result = cmd.output().map_err(|e| e.to_string())?;
+    let result = cmd
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => "Make this script executable first".into(),
+            _ => e.to_string(),
+        })?;
     let bytes = if result.status.success() {
         result.stdout
     } else {
@@ -510,7 +562,14 @@ pub fn chat(model: &str, history: &[(String, String)]) -> Result<String, String>
     let response = agent
         .post("http://127.0.0.1:11434/api/chat")
         .send_json(serde_json::json!({"model":model,"messages":messages,"stream":false}))
-        .map_err(|e| format!("Check Ollama and model {model}. {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(404, _) => format!("{model} isn't installed in Ollama"),
+            ureq::Error::Status(code, _) => format!("Ollama returned HTTP {code}"),
+            ureq::Error::Transport(e) if e.kind() == ureq::ErrorKind::ConnectionFailed => {
+                "Ollama isn't running".into()
+            }
+            ureq::Error::Transport(_) => "Ollama took too long to answer".into(),
+        })?;
     let body: serde_json::Value = response.into_json().map_err(|e| e.to_string())?;
     body["message"]["content"]
         .as_str()
@@ -518,15 +577,70 @@ pub fn chat(model: &str, history: &[(String, String)]) -> Result<String, String>
         .ok_or_else(|| "No reply from the local model".into())
 }
 
+fn parse_chat_models(body: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = body["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["name"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub fn chat_models() -> Result<Vec<String>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(3))
+        .build();
+    let response = agent
+        .get("http://127.0.0.1:11434/api/tags")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Transport(_) => "Ollama isn't running".to_string(),
+            ureq::Error::Status(code, _) => format!("Ollama returned HTTP {code}"),
+        })?;
+    let body: serde_json::Value = response
+        .into_json()
+        .map_err(|_| "Unexpected response from Ollama".to_string())?;
+    Ok(parse_chat_models(&body))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn reads_desktop_entries() {
-        let entry = "[Desktop Entry]\nType=Application\nName=Firefox Web Browser\nName[de]=Firefox\n[Desktop Action new]\nName=New Window\n";
-        assert_eq!(parse_desktop_entry(entry).as_deref(), Some("Firefox Web Browser"));
+        let entry = "[Desktop Entry]\nType=Application\nName=Firefox Web Browser\nComment=Browse the web\nName[de]=Firefox\n[Desktop Action new]\nName=New Window\n";
+        assert_eq!(
+            parse_desktop_entry(entry),
+            Some(("Firefox Web Browser".into(), "Browse the web".into()))
+        );
         assert_eq!(parse_desktop_entry("[Desktop Entry]\nType=Application\nName=X\nNoDisplay=true"), None);
         assert_eq!(parse_desktop_entry("[Desktop Entry]\nType=Link\nName=X"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_linked_apps_but_not_linked_files() {
+        let dir = std::env::temp_dir().join(format!("skar-links-{}", std::process::id()));
+        let (real, links) = (dir.join("real"), dir.join("links"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&links).unwrap();
+        let entry = real.join("app.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Linked").unwrap();
+        std::os::unix::fs::symlink(&entry, links.join("app.desktop")).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone"), links.join("broken.desktop")).unwrap();
+        let (mut apps, mut files) = (vec![], vec![]);
+        visit(&links, Apps, 1, &mut apps);
+        visit(&links, Files, 1, &mut files);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "Linked");
+        assert!(files.is_empty());
     }
 
     #[test]
@@ -579,5 +693,23 @@ mod tests {
             serde_json::from_str::<Preferences>(&serde_json::to_string(&p).unwrap()).unwrap(),
             p
         );
+    }
+    #[test]
+    fn parses_and_dedups_chat_models() {
+        let body = serde_json::json!({
+            "models": [
+                {"name": "qwen2.5:7b"},
+                {"name": "llama3.2:latest"},
+                {"name": "qwen2.5:7b"},
+                {"name": ""},
+                {"other": "ignored"}
+            ]
+        });
+        assert_eq!(
+            parse_chat_models(&body),
+            vec!["llama3.2:latest".to_string(), "qwen2.5:7b".to_string()]
+        );
+        assert!(parse_chat_models(&serde_json::json!({})).is_empty());
+        assert!(parse_chat_models(&serde_json::json!({"models": []})).is_empty());
     }
 }

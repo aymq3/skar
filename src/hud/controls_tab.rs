@@ -1,4 +1,5 @@
 use crate::hud::icons::{paint_icon, Icon};
+use crate::hud::widgets::hit_area;
 use crate::services::system_controls;
 use crate::state::{AppStateHandle, SharedState};
 use crate::theme::{rich_medium, ThemePalette};
@@ -159,21 +160,9 @@ pub fn draw_controls_tab(
         } else {
             "Do Not Disturb: Off"
         };
-        if icon_tile(ui, Icon::Bell, dnd_on, pal, dnd_tip).clicked() {
+        if icon_tile(ui, Icon::BellOff, dnd_on, pal, dnd_tip).clicked() {
             st.config.dnd_enabled = !dnd_on;
             st.config.save();
-        }
-
-        // Mic mute
-        let mic_muted = st.mic_call.mic_muted;
-        let mic_icon = if mic_muted { Icon::MicOff } else { Icon::Mic };
-        let mic_tip = if mic_muted {
-            "Microphone: Muted"
-        } else {
-            "Microphone: Active"
-        };
-        if icon_tile(ui, mic_icon, mic_muted, pal, mic_tip).clicked() {
-            system_controls::toggle_mic_mute(state_handle);
         }
 
         // Keep awake
@@ -357,7 +346,7 @@ fn icon_glyph_button(
     pal: &ThemePalette,
     tooltip: &str,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (rect, resp) = hit_area(ui, Vec2::splat(size));
     if resp.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), pal.surface_hover);
@@ -446,7 +435,7 @@ mod tests {
             let dnd_before = st.config.dnd_enabled;
             // Mute, both sliders, then each 34 px tile except Do Not Disturb (it saves config).
             let mut points = vec![Pos2::new(11.0, 15.0), Pos2::new(300.0, 15.0), Pos2::new(300.0, 44.0)];
-            points.extend([0, 1, 3, 4, 5, 6].map(|i| Pos2::new(17.0 + 42.0 * i as f32, 88.0)));
+            points.extend([0, 1, 3, 4, 5].map(|i| Pos2::new(17.0 + 42.0 * i as f32, 88.0)));
             for pos in points {
                 for pressed in [true, false] {
                     frame(&mut st, vec![

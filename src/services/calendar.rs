@@ -155,9 +155,15 @@ fn read_source(source: &str) -> Result<String, &'static str> {
         super::https_agent(20)
             .get(&url)
             .call()
-            .map_err(|error| match error {
-                ureq::Error::Status(..) => "The calendar's address was refused",
-                ureq::Error::Transport(_) => "Couldn't reach this calendar",
+            .map_err(|error| {
+                crate::services::log::error(format!(
+                    "calendar: network request failed: {:?}",
+                    error.kind()
+                ));
+                match error {
+                    ureq::Error::Status(..) => "The calendar's address was refused",
+                    ureq::Error::Transport(_) => "Couldn't reach this calendar",
+                }
             })?
             .into_reader()
             .take(MAX_BYTES)

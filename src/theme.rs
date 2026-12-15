@@ -1,4 +1,5 @@
 use crate::config::{CustomThemeColors, HudShape, PastelPalette, ThemeKind};
+use crate::hud::placement::Edges;
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, RichText, Shape, Stroke,
     StrokeKind, Vec2, Visuals,
@@ -123,7 +124,7 @@ impl ThemePalette {
                 text_secondary: Color32::from_rgb(168, 178, 196),
                 accent: Color32::from_rgb(136, 192, 208),
                 accent_soft: Color32::from_rgba_unmultiplied(136, 192, 208, 56),
-                danger: Color32::from_rgb(191, 97, 106),
+                danger: Color32::from_rgb(230, 118, 128),
                 success: Color32::from_rgb(163, 190, 140),
                 warning: Color32::from_rgb(235, 203, 139),
                 is_light: false,
@@ -162,7 +163,7 @@ impl ThemePalette {
                     text_secondary: Color32::from_rgb(104, 92, 138),
                     accent: Color32::from_rgb(124, 58, 237),
                     accent_soft: Color32::from_rgb(233, 221, 255),
-                    danger: Color32::from_rgb(220, 38, 72),
+                    danger: Color32::from_rgb(185, 28, 58),
                     success: Color32::from_rgb(22, 156, 82),
                     warning: Color32::from_rgb(212, 114, 10),
                     is_light: true,
@@ -180,7 +181,7 @@ impl ThemePalette {
                     text_secondary: Color32::from_rgb(138, 92, 76),
                     accent: Color32::from_rgb(228, 86, 20),
                     accent_soft: Color32::from_rgb(255, 224, 208),
-                    danger: Color32::from_rgb(216, 40, 40),
+                    danger: Color32::from_rgb(180, 28, 34),
                     success: Color32::from_rgb(22, 156, 82),
                     warning: Color32::from_rgb(192, 92, 12),
                     is_light: true,
@@ -198,7 +199,7 @@ impl ThemePalette {
                     text_secondary: Color32::from_rgb(66, 114, 96),
                     accent: Color32::from_rgb(5, 148, 102),
                     accent_soft: Color32::from_rgb(206, 245, 228),
-                    danger: Color32::from_rgb(220, 38, 72),
+                    danger: Color32::from_rgb(185, 28, 58),
                     success: Color32::from_rgb(22, 156, 82),
                     warning: Color32::from_rgb(198, 132, 8),
                     is_light: true,
@@ -216,7 +217,7 @@ impl ThemePalette {
                     text_secondary: Color32::from_rgb(76, 106, 142),
                     accent: Color32::from_rgb(37, 99, 235),
                     accent_soft: Color32::from_rgb(212, 232, 255),
-                    danger: Color32::from_rgb(220, 38, 72),
+                    danger: Color32::from_rgb(185, 28, 58),
                     success: Color32::from_rgb(22, 156, 82),
                     warning: Color32::from_rgb(212, 114, 10),
                     is_light: true,
@@ -277,6 +278,37 @@ impl ThemePalette {
         }
     }
 
+    /// The same colours for a window with no blurred desktop behind it, where Liquid Glass
+    /// would otherwise be see-through and unreadable.
+    pub fn standalone(mut self) -> Self {
+        if self.bg.a() < 128 {
+            self.bg = Color32::from_rgba_unmultiplied(21, 22, 25, 236);
+            self.border = Color32::from_rgb(88, 90, 98);
+            // See-through whites turn pale grey without the glass below them.
+            self.surface = Color32::from_rgb(38, 39, 45);
+            self.surface_hover = Color32::from_rgb(54, 56, 64);
+            self.tab_active_bg = Color32::from_rgb(62, 64, 73);
+            self.input_bg = Color32::from_rgb(29, 30, 35);
+            self.accent_soft = Color32::from_rgb(28, 74, 112);
+        }
+        self
+    }
+
+    /// Thin separator lines.
+    pub fn hairline(&self) -> Color32 {
+        if self.is_light {
+            Color32::from_black_alpha(26)
+        } else {
+            // Premultiplied: `from_white_alpha` comes out as mid grey.
+            Color32::from_rgba_premultiplied(38, 38, 40, 38)
+        }
+    }
+
+    /// Secondary text on a selected row, where the normal grey is too faint.
+    pub fn text_on_selection(&self) -> Color32 {
+        lerp_c32(self.text_secondary, self.text_primary, 0.55)
+    }
+
     pub fn apply_to_egui(&self, ctx: &egui::Context) {
         let mut visuals = if self.is_light {
             Visuals::light()
@@ -335,16 +367,15 @@ impl ThemePalette {
         });
     }
 
-    pub fn corner_radius_eased(shape: HudShape, eased: f32) -> CornerRadius {
+    /// Corners that touch an edge of the screen stay square.
+    pub fn corner_radius_eased(edges: Edges, eased: f32) -> CornerRadius {
         let r = (14.0 + (22.0 - 14.0) * eased.clamp(0.0, 1.0)).round() as u8;
-        match shape {
-            HudShape::Notch => CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: r,
-                se: r,
-            },
-            HudShape::FloatingIsland => CornerRadius::same(r),
+        let corner = |touches: bool| if touches { 0 } else { r };
+        CornerRadius {
+            nw: corner(edges.left || edges.top),
+            ne: corner(edges.right || edges.top),
+            sw: corner(edges.left || edges.bottom),
+            se: corner(edges.right || edges.bottom),
         }
     }
 
@@ -385,13 +416,20 @@ impl ThemePalette {
         painter: &Painter,
         rect: Rect,
         shape: HudShape,
+        edges: Edges,
         theme: ThemeKind,
         eased: f32,
         album_blur: Option<(&egui::TextureHandle, f32)>,
         glass_backdrop: Option<(&egui::TextureHandle, Rect)>,
     ) {
-        let cr = Self::corner_radius_eased(shape, eased);
+        let cr = Self::corner_radius_eased(edges, eased);
         let ear_r = 8.0 + 3.0 * eased.clamp(0.0, 1.0);
+        let ears = ears(rect, edges);
+        let paint_ears = |fill: Color32, textured: Option<(egui::TextureId, Rect, Rect)>| {
+            for &ear in &ears {
+                paint_concave_ear(painter, ear, ear_r, fill, textured);
+            }
+        };
 
         if shape == HudShape::FloatingIsland {
             // Real GPU-blurred ambient drop shadow so the Floating Island truly floats
@@ -432,21 +470,13 @@ impl ThemePalette {
                     } else {
                         fallback_tint
                     };
-                    paint_concave_ear(
-                        painter, Pos2::new(rect.min.x, rect.min.y), ear_r, true, ear_color, ear_texture,
-                    );
-                    paint_concave_ear(
-                        painter, Pos2::new(rect.max.x, rect.min.y), ear_r, false, ear_color, ear_texture,
-                    );
-                    paint_notch_silhouette_stroke(painter, rect, ear_r, cr.sw as f32, rim);
+                    paint_ears(ear_color, ear_texture);
+                    paint_notch_silhouette_stroke(painter, rect, edges, ear_r, eased, rim);
                 }
             }
         } else {
             painter.rect_filled(rect, cr, self.bg);
-            if shape == HudShape::Notch {
-                paint_concave_ear(painter, Pos2::new(rect.min.x, rect.min.y), ear_r, true, self.bg, None);
-                paint_concave_ear(painter, Pos2::new(rect.max.x, rect.min.y), ear_r, false, self.bg, None);
-            }
+            paint_ears(self.bg, None);
         }
 
         // 3. Real 80%-blurred album art GPU texture backdrop (dark themes only)
@@ -474,27 +504,8 @@ impl ThemePalette {
                     );
                     painter.rect_filled(rect, cr, scrim);
 
-                    if shape == HudShape::Notch {
-                        let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                        paint_concave_ear(
-                            painter,
-                            Pos2::new(rect.min.x, rect.min.y),
-                            ear_r,
-                            true,
-                            tint,
-                            Some((tex.id(), rect, full_uv)),
-                        );
-                        paint_concave_ear(
-                            painter,
-                            Pos2::new(rect.max.x, rect.min.y),
-                            ear_r,
-                            false,
-                            tint,
-                            Some((tex.id(), rect, full_uv)),
-                        );
-                        paint_concave_ear(painter, Pos2::new(rect.min.x, rect.min.y), ear_r, true, scrim, None);
-                        paint_concave_ear(painter, Pos2::new(rect.max.x, rect.min.y), ear_r, false, scrim, None);
-                    }
+                    paint_ears(tint, Some((tex.id(), rect, uv)));
+                    paint_ears(scrim, None);
                 }
             }
         }
@@ -515,8 +526,9 @@ impl ThemePalette {
                     paint_notch_silhouette_stroke(
                         painter,
                         rect,
+                        edges,
                         ear_r,
-                        cr.sw as f32,
+                        eased,
                         Stroke::new(stroke_w, self.border),
                     );
                 }
@@ -525,60 +537,95 @@ impl ThemePalette {
     }
 }
 
-/// Traces ONE continuous outer stroke around the Notch silhouette (left concave ear -> left wall ->
-/// bottom-left curve -> bottom edge -> bottom-right curve -> right wall -> right concave ear),
-/// with ZERO lines cutting across the top bezel or detaching the ears!
+/// Where a notch flares out into the screen edge: the shell's corner, the direction along
+/// the edge away from the shell, and the direction into the screen.
+#[derive(Clone, Copy)]
+struct Ear {
+    corner: Pos2,
+    along: Vec2,
+    inward: Vec2,
+}
+
+impl Ear {
+    /// The arc from the tip on the screen edge (`t` = 0) to the side of the shell (`t` = 1).
+    fn point(&self, size: f32, radius: f32, t: f32) -> Pos2 {
+        let (sin, cos) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+        let center = self.corner + (self.along + self.inward) * size;
+        center - self.inward * (cos * radius) - self.along * (sin * radius)
+    }
+}
+
+/// The shell's corners clockwise from the top left, each with the side before and after it.
+fn corners(rect: Rect, edges: Edges) -> [(Pos2, Vec2, Vec2, bool, bool); 4] {
+    let (up, down, left, right) = (Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT);
+    // (corner, outward normal of the side before, of the side after, and whether they touch)
+    [
+        (rect.left_top(), left, up, edges.left, edges.top),
+        (rect.right_top(), up, right, edges.top, edges.right),
+        (rect.right_bottom(), right, down, edges.right, edges.bottom),
+        (rect.left_bottom(), down, left, edges.bottom, edges.left),
+    ]
+}
+
+/// One ear at each corner where a touching side meets a free one.
+fn ears(rect: Rect, edges: Edges) -> Vec<Ear> {
+    corners(rect, edges)
+        .into_iter()
+        .filter_map(|(corner, before, after, before_touches, after_touches)| {
+            match (before_touches, after_touches) {
+                (true, false) => Some(Ear { corner, along: after, inward: -before }),
+                (false, true) => Some(Ear { corner, along: before, inward: -after }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Strokes the free outline of a notch, ears included, without a line along the screen edge.
 fn paint_notch_silhouette_stroke(
     painter: &Painter,
     rect: Rect,
+    edges: Edges,
     ear_r: f32,
-    bot_r: f32,
+    eased: f32,
     stroke: Stroke,
 ) {
-    let steps = 20usize;
-    let mut pts = Vec::with_capacity(steps * 4 + 8);
-    let r = bot_r.min(rect.height() * 0.48).min(rect.width() * 0.45);
-
-    // 1. Left concave ear arc: from top-outer (min.x - ear_r, min.y) to (min.x, min.y + ear_r)
-    let lcx = rect.min.x - ear_r;
-    let lcy = rect.min.y + ear_r;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let a = -std::f32::consts::FRAC_PI_2 + t * std::f32::consts::FRAC_PI_2;
-        pts.push(Pos2::new(lcx + a.cos() * ear_r, lcy + a.sin() * ear_r));
+    const STEPS: usize = 20;
+    let round = ThemePalette::corner_radius_eased(Edges::default(), eased).nw as f32;
+    let r = round.min(rect.height() * 0.48).min(rect.width() * 0.45);
+    let corners = corners(rect, edges);
+    // Start right after a touching side, so the line never has to cross one.
+    let Some(start) = corners.iter().position(|c| c.3 && !c.4) else {
+        return;
+    };
+    let mut points = Vec::with_capacity((STEPS + 1) * 4);
+    for i in 0..4 {
+        let (corner, before, after, before_touches, after_touches) = corners[(start + i) % 4];
+        let steps = (0..=STEPS).map(|i| i as f32 / STEPS as f32);
+        match (before_touches, after_touches) {
+            (true, false) => {
+                let ear = Ear { corner, along: after, inward: -before };
+                points.extend(steps.map(|t| ear.point(ear_r, ear_r, t)));
+            }
+            (false, true) => {
+                let ear = Ear { corner, along: before, inward: -after };
+                points.extend(steps.map(|t| ear.point(ear_r, ear_r, 1.0 - t)));
+                break;
+            }
+            (false, false) => {
+                let center = corner - (before + after) * r;
+                points.extend(steps.map(|t| {
+                    let (sin, cos) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+                    center + before * (cos * r) + after * (sin * r)
+                }));
+            }
+            (true, true) => break,
+        }
     }
-
-    // 2. Bottom-left rounded corner: center at (min.x + r, max.y - r), angle PI -> PI/2
-    let blx = rect.min.x + r;
-    let bly = rect.max.y - r;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let a = std::f32::consts::PI - t * std::f32::consts::FRAC_PI_2;
-        pts.push(Pos2::new(blx + a.cos() * r, bly + a.sin() * r));
-    }
-
-    // 3. Bottom-right rounded corner: center at (max.x - r, max.y - r), angle PI/2 -> 0
-    let brx = rect.max.x - r;
-    let bry = rect.max.y - r;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let a = std::f32::consts::FRAC_PI_2 - t * std::f32::consts::FRAC_PI_2;
-        pts.push(Pos2::new(brx + a.cos() * r, bry + a.sin() * r));
-    }
-
-    // 4. Right concave ear arc: from (max.x, min.y + ear_r) to top-outer (max.x + ear_r, min.y)
-    let rcx = rect.max.x + ear_r;
-    let rcy = rect.min.y + ear_r;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let a = std::f32::consts::PI + t * std::f32::consts::FRAC_PI_2;
-        pts.push(Pos2::new(rcx + a.cos() * ear_r, rcy + a.sin() * ear_r));
-    }
-
-    painter.add(Shape::line(pts, stroke));
+    painter.add(Shape::line(points, stroke));
 }
 
-fn lerp_c32(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn lerp_c32(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     Color32::from_rgba_unmultiplied(
         (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
@@ -608,9 +655,8 @@ fn ensure_min_luminance(c: Color32, min_lum: f32) -> Color32 {
 /// computing per-vertex UVs relative to `shell_rect` so Liquid Glass and album blur never show a flat patch.
 fn paint_concave_ear(
     painter: &Painter,
-    corner: Pos2,
+    ear: Ear,
     r: f32,
-    is_left: bool,
     fill: Color32,
     textured: Option<(egui::TextureId, Rect, Rect)>,
 ) {
@@ -639,13 +685,7 @@ fn paint_concave_ear(
     };
 
     let origin_idx = mesh.vertices.len() as u32;
-    push_v(&mut mesh, corner, fill);
-
-    let (cx, cy) = if is_left {
-        (corner.x - r, corner.y + r)
-    } else {
-        (corner.x + r, corner.y + r)
-    };
+    push_v(&mut mesh, ear.corner, fill);
 
     // Inner solid arc + 1.0px feathered anti-aliased fringe so curved ears never look jagged
     let r_inner = (r - 0.5).max(1.0);
@@ -655,14 +695,8 @@ fn paint_concave_ear(
     let mut outer_pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let angle = if is_left {
-            -std::f32::consts::FRAC_PI_2 + t * std::f32::consts::FRAC_PI_2
-        } else {
-            -std::f32::consts::FRAC_PI_2 - t * std::f32::consts::FRAC_PI_2
-        };
-        let (ca, sa) = (angle.cos(), angle.sin());
-        inner_pts.push(Pos2::new(cx + ca * r_inner, cy + sa * r_inner));
-        outer_pts.push(Pos2::new(cx + ca * r_outer, cy + sa * r_outer));
+        inner_pts.push(ear.point(r, r_inner, t));
+        outer_pts.push(ear.point(r, r_outer, t));
     }
 
     for &p in &inner_pts {

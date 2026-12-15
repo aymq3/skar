@@ -5,9 +5,12 @@ pub mod browser_tabs;
 mod browser_playback;
 pub mod calendar;
 pub mod clipboard;
+pub mod dependencies;
 pub mod downloads;
 pub mod focus;
+pub mod log;
 pub mod lyrics;
+pub mod report;
 pub mod perf;
 pub mod recorder;
 pub mod spectrum;
@@ -103,7 +106,7 @@ pub fn start_all(state: AppStateHandle) {
     let (tx, rx) = mpsc::channel::<PlatformEvent>();
     platform::start_platform_services(tx);
 
-    // Platform event handler (hotkey Ctrl+Alt+M, desktop notifications, system tray)
+    // Platform event handler (mic shortcut, desktop notifications, system tray)
     let ev_state = state.clone();
     thread::Builder::new()
         .name("platform-events".into())
@@ -120,7 +123,7 @@ pub fn start_all(state: AppStateHandle) {
                                     st.push_notification(
                                         "Microphone",
                                         if muted { "Mic Muted" } else { "Mic Live" },
-                                        "Ctrl+Alt+M or the tray menu",
+                                        "Use the shortcut, the HUD or the tray menu to change it.",
                                         false,
                                         false,
                                     );

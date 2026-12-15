@@ -23,6 +23,7 @@ static CAPTURE_TOGGLE: AtomicBool = AtomicBool::new(false);
 static GRAB: OnceLock<Option<(Arc<RustConnection>, XWindow)>> = OnceLock::new();
 static BOUND: Mutex<Option<(u8, u16)>> = Mutex::new(None);
 static CAPTURE_BOUND: Mutex<Option<(u8, u16)>> = Mutex::new(None);
+static MIC_BOUND: Mutex<Option<(u8, u16)>> = Mutex::new(None);
 
 pub fn trigger() {
     TOGGLE.fetch_xor(true, Ordering::AcqRel);
@@ -58,7 +59,7 @@ fn combo(index: usize) -> Option<(ModMask, u32)> {
     })
 }
 
-fn capture_combo(hotkey: Hotkey) -> Option<(ModMask, u32)> {
+fn recorded_combo(hotkey: Hotkey) -> Option<(ModMask, u32)> {
     if hotkey.is_off() {
         return None;
     }
@@ -163,6 +164,9 @@ fn grab_connection() -> Option<&'static (Arc<RustConnection>, XWindow)> {
                         if CAPTURE_BOUND.lock().ok().and_then(|b| *b) == Some((key.detail, mods)) {
                             trigger_capture();
                         }
+                        if MIC_BOUND.lock().ok().and_then(|b| *b) == Some((key.detail, mods)) {
+                            crate::platform::mic_shortcut_pressed();
+                        }
                     }
                 }
             })
@@ -223,6 +227,7 @@ fn bind_slot(
             .is_some_and(|c| c.check().is_ok());
     }
     if !ok {
+        crate::services::log::error("shortcuts: desktop hotkey registration failed");
         for m in variants(mods) {
             let _ = conn.ungrab_key(code, *root, m);
         }
@@ -241,7 +246,12 @@ pub fn bind(ctx: &egui::Context, index: usize) -> Option<bool> {
 
 /// Registers the screen-capture shortcut. Returns `Some(false)` when another app owns it.
 pub fn bind_capture(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
-    bind_slot(ctx, &CAPTURE_BOUND, capture_combo(hotkey))
+    bind_slot(ctx, &CAPTURE_BOUND, recorded_combo(hotkey))
+}
+
+/// Registers the mic mute shortcut. Returns `Some(false)` when another app owns it.
+pub fn bind_mic(ctx: &egui::Context, hotkey: Hotkey) -> Option<bool> {
+    bind_slot(ctx, &MIC_BOUND, recorded_combo(hotkey))
 }
 
 struct Ewmh {
@@ -632,7 +642,7 @@ pub fn tabs(ctx: egui::Context) -> Tabs {
             })
             .collect();
         if tx.send(rows).is_ok() {
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
             if let Ok(i) = rx.recv() {
                 if let Some(tab) = list.get(i) {
                     browser_tabs::select(tab);
@@ -669,14 +679,14 @@ mod tests {
 
     #[test]
     fn recorded_shortcuts_map_to_x11_keys() {
-        assert_eq!(capture_combo(Hotkey::OFF), None);
+        assert_eq!(recorded_combo(Hotkey::OFF), None);
         assert_eq!(
-            capture_combo(Hotkey::default()),
+            recorded_combo(Hotkey::default()),
             Some((ModMask::from(0u16), 0xff61))
         );
         let all = hotkey::CTRL | hotkey::ALT | hotkey::SHIFT | hotkey::SUPER;
         assert_eq!(
-            capture_combo(Hotkey { mods: all, key: 0x73 }),
+            recorded_combo(Hotkey { mods: all, key: 0x73 }),
             Some((ModMask::CONTROL | ModMask::M1 | ModMask::SHIFT | ModMask::M4, 0x73))
         );
         assert!(is_modifier(0xffe3) && is_modifier(0xffeb) && !is_modifier(0xff61));

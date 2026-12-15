@@ -12,20 +12,13 @@ pub(super) struct CaptureRegion {
 }
 
 impl CaptureRegion {
-    pub(super) fn around_hud(
-        monitor: MonitorGeometry,
-        hud_top: i32,
-        hud_width: u32,
-        hud_height: u32,
-        padding: i32,
-    ) -> Option<Self> {
-        let width = i32::try_from(hud_width).ok()?;
-        let height = i32::try_from(hud_height).ok()?;
-        let x = (monitor.x + (monitor.width - width) / 2 - padding).max(monitor.x);
-        let right =
-            (monitor.x + (monitor.width + width) / 2 + padding).min(monitor.x + monitor.width);
-        let y = (hud_top - padding).max(monitor.y);
-        let bottom = (hud_top + height + padding).min(monitor.y + monitor.height);
+    /// `hud` is in screen pixels.
+    pub(super) fn around_hud(monitor: MonitorGeometry, hud: Rect, padding: i32) -> Option<Self> {
+        let hud = hud.expand(padding as f32);
+        let x = (hud.min.x.floor() as i32).max(monitor.x);
+        let y = (hud.min.y.floor() as i32).max(monitor.y);
+        let right = (hud.max.x.ceil() as i32).min(monitor.x + monitor.width);
+        let bottom = (hud.max.y.ceil() as i32).min(monitor.y + monitor.height);
 
         (right > x && bottom > y).then(|| Self {
             x,
@@ -210,8 +203,9 @@ mod tests {
             width: 120,
             height: 240,
         };
+        let hud = |x, y, w, h| Rect::from_min_size(Pos2::new(x, y), egui::vec2(w, h));
         assert_eq!(
-            CaptureRegion::around_hud(monitor, -240, 200, 300, 10),
+            CaptureRegion::around_hud(monitor, hud(-160.0, -240.0, 200.0, 300.0), 10),
             Some(CaptureRegion {
                 x: -120,
                 y: -240,
@@ -219,7 +213,7 @@ mod tests {
                 height: 240
             })
         );
-        assert_eq!(CaptureRegion::around_hud(monitor, 30, 50, 90, 10), None);
+        assert_eq!(CaptureRegion::around_hud(monitor, hud(-85.0, 30.0, 50.0, 90.0), 10), None);
     }
 
     #[test]

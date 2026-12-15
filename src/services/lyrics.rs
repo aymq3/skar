@@ -331,6 +331,10 @@ pub fn fetch_lyrics_async(state: AppStateHandle, artist: String, title: String, 
                     }
                 }
                 Err(ref err) if is_unreachable_err(err) => {
+                    crate::services::log::error(format!(
+                        "lyrics: lookup request failed: {:?}",
+                        err.kind()
+                    ));
                     get_unreachable = true;
                 }
                 Err(_) => {}
@@ -372,6 +376,10 @@ pub fn fetch_lyrics_async(state: AppStateHandle, artist: String, title: String, 
                         }
                     }
                     Err(ref err) if is_unreachable_err(err) => {
+                        crate::services::log::error(format!(
+                            "lyrics: search request failed: {:?}",
+                            err.kind()
+                        ));
                         search_unreachable = true;
                     }
                     Err(_) => {}

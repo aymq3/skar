@@ -13,11 +13,20 @@ pub enum Icon {
     AppWindow,
     Terminal,
     Bell,
+    BellOff,
+    Calculator,
+    Code,
+    FileText,
+    Message,
+    Gamepad,
     Sliders,
     Mic,
     MicOff,
     Pin,
     ChevronUp,
+    ChevronDown,
+    Check,
+    Settings,
     Play,
     Pause,
     Prev,
@@ -72,6 +81,12 @@ pub enum Icon {
     Record,
     Stop,
     Film,
+    Smile,
+    Image,
+    File,
+    Archive,
+    Activity,
+    Enter,
 }
 
 impl Icon {
@@ -90,11 +105,20 @@ impl Icon {
             Icon::AppWindow => "\u{e426}",  // app-window
             Icon::Terminal => "\u{e181}",   // terminal
             Icon::Bell => "\u{e059}",       // bell
+            Icon::BellOff => "\u{e05a}",    // bell-off
+            Icon::Calculator => "\u{e1bc}", // calculator
+            Icon::Code => "\u{e093}",       // code
+            Icon::FileText => "\u{e0cc}",   // file-text
+            Icon::Message => "\u{e116}",    // message-circle
+            Icon::Gamepad => "\u{e0df}",    // gamepad-2
             Icon::Sliders => "\u{e29a}",    // sliders-horizontal
             Icon::Mic => "\u{e118}",        // mic
             Icon::MicOff => "\u{e119}",     // mic-off
             Icon::Pin => "\u{e259}",        // pin
             Icon::ChevronUp => "\u{e070}",  // chevron-up
+            Icon::ChevronDown => "\u{e06d}", // chevron-down
+            Icon::Check => "\u{e06c}",      // check
+            Icon::Settings => "\u{e154}",   // settings
             Icon::Play => "\u{e13c}",       // play
             Icon::Pause => "\u{e12e}",      // pause
             Icon::Prev => "\u{e15f}",       // skip-back
@@ -149,6 +173,12 @@ impl Icon {
             Icon::Record => "\u{e345}", // circle-dot
             Icon::Stop => "\u{e083}", // circle-stop
             Icon::Film => "\u{e0d0}", // film
+            Icon::Smile => "\u{e164}", // smile
+            Icon::Image => "\u{e0f6}", // image
+            Icon::File => "\u{e0c0}", // file
+            Icon::Archive => "\u{e041}", // archive
+            Icon::Activity => "\u{e038}", // activity
+            Icon::Enter => "\u{e0a1}", // corner-down-left
         }
     }
 }
@@ -251,6 +281,9 @@ mod tests {
             Icon::Moon, Icon::Coffee, Icon::Headphones, Icon::Controls,
             Icon::Calendar, Icon::ChevronLeft, Icon::ChevronRight, Icon::Grip,
             Icon::Smartphone, Icon::Video, Icon::Record, Icon::Stop, Icon::Film,
+            Icon::ChevronDown, Icon::Check, Icon::Settings, Icon::BellOff,
+            Icon::Calculator, Icon::Code, Icon::FileText, Icon::Message, Icon::Gamepad,
+            Icon::Smile, Icon::Image, Icon::File, Icon::Archive, Icon::Activity, Icon::Enter,
         ];
         icons.extend([0, 25, 60, 100].map(Icon::Battery));
         for icon in icons {

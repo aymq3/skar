@@ -431,6 +431,10 @@ fn start_job(
     let child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
+            crate::services::log::error(format!(
+                "recorder: ffmpeg failed to start: {:?}",
+                err.kind()
+            ));
             if err.kind() == io::ErrorKind::NotFound {
                 *ffmpeg_found = Some(false);
             }
@@ -491,6 +495,7 @@ fn stop_job(mut job: ActiveJob, state: &AppStateHandle) {
 }
 
 fn handle_unexpected_exit(mut job: ActiveJob) {
+    crate::services::log::error("recorder: ffmpeg stopped unexpectedly");
     let _ = job.child.wait();
     remove_if_empty(&job.output_path);
     let files = read_recorded_files(&chosen_folder(&job.state));

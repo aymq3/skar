@@ -67,6 +67,7 @@ pub fn spawn_spectrum_service() {
         .name("spectrum".into())
         .spawn(|| {
             let _ = WORKER.set(thread::current());
+            let mut logged_error = false;
             loop {
                 while !wanted() {
                     CAPTURING.store(false, Ordering::Release);
@@ -75,8 +76,19 @@ pub fn spawn_spectrum_service() {
                 CAPTURING.store(true, Ordering::Release);
                 let result = capture::run(None, &wanted, &publish);
                 publish([0.0; BARS]);
-                if result.is_err() {
-                    thread::sleep(RETRY_AFTER);
+                match result {
+                    Ok(()) => logged_error = false,
+                    Err(error) => {
+                        if !logged_error {
+                            #[cfg(target_os = "linux")]
+                            let error = error.kind();
+                            crate::services::log::error(format!(
+                                "spectrum: audio capture failed: {error:?}"
+                            ));
+                            logged_error = true;
+                        }
+                        thread::sleep(RETRY_AFTER);
+                    }
                 }
             }
         })

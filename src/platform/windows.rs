@@ -53,8 +53,8 @@ use windows::Win32::System::Registry::{
     KEY_SET_VALUE, REG_SZ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY, VK_D, VK_LWIN,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_D, VK_LWIN,
     VK_VOLUME_DOWN, VK_VOLUME_UP,
 };
 use windows::Win32::UI::Shell::{
@@ -268,6 +268,29 @@ pub(crate) fn own_window(title: &str) -> Option<HWND> {
     }
 }
 
+pub fn work_area(monitor: MonitorGeometry) -> MonitorGeometry {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let center = POINT {
+        x: monitor.x + monitor.width / 2,
+        y: monitor.y + monitor.height / 2,
+    };
+    let found = unsafe {
+        let handle = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(handle, &mut info.monitorInfo).as_bool()
+    };
+    if !found {
+        return monitor;
+    }
+    let work = info.monitorInfo.rcWork;
+    MonitorGeometry {
+        x: work.left,
+        y: work.top,
+        width: work.right - work.left,
+        height: work.bottom - work.top,
+    }
+}
+
 pub fn get_window_client_origin(title: &str) -> Option<(i32, i32)> {
     let hwnd = own_window(title)?;
     let mut origin = POINT::default();
@@ -306,7 +329,9 @@ pub fn configure_hud_window(
     fullscreen_overlay: bool,
 ) {
     let Some(hwnd) = own_window(title) else {
-        CAPTURE_EXCLUDED.store(false, Ordering::Relaxed);
+        if title == crate::hud::WINDOW_TITLE {
+            CAPTURE_EXCLUDED.store(false, Ordering::Relaxed);
+        }
         return;
     };
     unsafe {
@@ -349,7 +374,10 @@ pub fn configure_hud_window(
         if !excluded {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
         }
-        CAPTURE_EXCLUDED.store(excluded, Ordering::Relaxed);
+        // Only the HUD itself draws the captured backdrop.
+        if title == crate::hud::WINDOW_TITLE {
+            CAPTURE_EXCLUDED.store(excluded, Ordering::Relaxed);
+        }
 
         // The HUD's own masked backdrop keeps the transparent area outside the
         // notch or pill clear, including when capture is unavailable.
@@ -450,48 +478,18 @@ pub fn set_window_bounds_atomic(title: &str, x: i32, y: i32, w: u32, h: u32) {
 pub fn start_platform_services(event_tx: Sender<PlatformEvent>) {
     let _ = TRAY_TX.set(event_tx.clone());
 
-    // 1. Global Ctrl+Alt+M hotkey thread
-    let hk_tx = event_tx.clone();
-    thread::Builder::new()
-        .name("win-hotkey".into())
-        .spawn(move || run_hotkey_thread(hk_tx))
-        .ok();
-
-    // 2. Native Win32 System Tray thread
+    // 1. Native Win32 System Tray thread
     thread::Builder::new()
         .name("win-tray".into())
         .spawn(run_tray_thread)
         .ok();
 
-    // 3. Windows UserNotificationListener polling thread
+    // 2. Windows UserNotificationListener polling thread
     let notif_tx = event_tx;
     thread::Builder::new()
         .name("win-notifications".into())
         .spawn(move || run_windows_notification_listener(notif_tx))
         .ok();
-}
-
-fn run_hotkey_thread(tx: Sender<PlatformEvent>) {
-    unsafe {
-        if RegisterHotKey(
-            HWND::default(),
-            1,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            0x4D, // 'M'
-        )
-        .is_err()
-        {
-            super::mic_shortcut_unavailable(&tx);
-            return;
-        }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
-            if msg.message == WM_HOTKEY && msg.wParam.0 == 1 {
-                let _ = tx.send(PlatformEvent::GlobalMicMuteTriggered);
-            }
-        }
-        let _ = UnregisterHotKey(HWND::default(), 1);
-    }
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -507,7 +505,20 @@ unsafe extern "system" fn tray_wnd_proc(
             LRESULT(0)
         }
         crate::commands::desktop::REBIND_CAPTURE => {
-            crate::commands::desktop::register_capture(hwnd, wparam.0)
+            crate::commands::desktop::register_recorded(
+                hwnd,
+                crate::commands::desktop::HOTKEY_CAPTURE,
+                wparam.0,
+            )
+        }
+        crate::commands::desktop::REBIND_MIC => crate::commands::desktop::register_recorded(
+            hwnd,
+            crate::commands::desktop::HOTKEY_MIC,
+            wparam.0,
+        ),
+        WM_HOTKEY if wparam.0 == crate::commands::desktop::HOTKEY_MIC => {
+            super::mic_shortcut_pressed();
+            LRESULT(0)
         }
         WM_HOTKEY if wparam.0 == crate::commands::desktop::HOTKEY_CAPTURE => {
             crate::commands::desktop::trigger_capture();
@@ -525,7 +536,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         (CMD_TOGGLE_HUD, "Toggle HUD"),
                         (CMD_TOGGLE_SHAPE, "Switch Notch / Floating Island"),
                         (CMD_CYCLE_THEME, "Cycle Theme"),
-                        (CMD_TOGGLE_MIC, "Toggle Mic Mute (Ctrl+Alt+M)"),
+                        (CMD_TOGGLE_MIC, "Toggle Mic Mute"),
                         (CMD_CAPTURE_SCREEN, "Capture screen"),
                         (CMD_OPEN_SETTINGS, "Settings..."),
                     ];

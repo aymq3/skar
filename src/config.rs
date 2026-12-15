@@ -107,6 +107,65 @@ impl HudShape {
     }
 }
 
+/// Where on the screen the HUD is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HudPlacement {
+    TopLeft,
+    #[default]
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl HudPlacement {
+    pub const ALL: [HudPlacement; 8] = [
+        HudPlacement::TopLeft,
+        HudPlacement::Top,
+        HudPlacement::TopRight,
+        HudPlacement::Left,
+        HudPlacement::Right,
+        HudPlacement::BottomLeft,
+        HudPlacement::Bottom,
+        HudPlacement::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HudPlacement::TopLeft => "Top left",
+            HudPlacement::Top => "Top",
+            HudPlacement::TopRight => "Top right",
+            HudPlacement::Left => "Left",
+            HudPlacement::Right => "Right",
+            HudPlacement::BottomLeft => "Bottom left",
+            HudPlacement::Bottom => "Bottom",
+            HudPlacement::BottomRight => "Bottom right",
+        }
+    }
+
+    /// The collapsed bar runs down the screen instead of across it.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, HudPlacement::Left | HudPlacement::Right)
+    }
+
+    /// Position along each axis: 0 is left or top, 0.5 centered, 1 right or bottom.
+    pub fn align(self) -> (f32, f32) {
+        match self {
+            HudPlacement::TopLeft => (0.0, 0.0),
+            HudPlacement::Top => (0.5, 0.0),
+            HudPlacement::TopRight => (1.0, 0.0),
+            HudPlacement::Left => (0.0, 0.5),
+            HudPlacement::Right => (1.0, 0.5),
+            HudPlacement::BottomLeft => (0.0, 1.0),
+            HudPlacement::Bottom => (0.5, 1.0),
+            HudPlacement::BottomRight => (1.0, 1.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NotchSlot {
     Time,
@@ -161,8 +220,8 @@ impl MediaRightSlot {
             MediaRightSlot::Visualizer => "EQ",
             MediaRightSlot::Time => "Time",
             MediaRightSlot::Date => "Date",
-            MediaRightSlot::Weather => "Temp",
-            MediaRightSlot::Battery => "Bat",
+            MediaRightSlot::Weather => "Weather",
+            MediaRightSlot::Battery => "Battery",
             MediaRightSlot::Off => "Off",
         }
     }
@@ -223,6 +282,8 @@ pub enum DisplayMode {
     Primary,
     Named(String),
     FollowCursor,
+    /// A collapsed bar on every monitor; the one under the pointer opens.
+    All,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,8 +344,6 @@ impl Default for EnabledTabs {
 }
 
 impl EnabledTabs {
-    pub const COUNT: usize = 10;
-
     pub fn is_enabled(&self, tab: crate::state::HudTab) -> bool {
         match tab {
             crate::state::HudTab::Media => self.media,
@@ -305,10 +364,6 @@ impl EnabledTabs {
         crate::state::HudTab::ALL
             .into_iter()
             .find(|&tab| self.is_enabled(tab))
-    }
-
-    pub fn all_enabled(&self) -> bool {
-        self.enabled_count() == Self::COUNT
     }
 
     pub fn enabled_count(&self) -> usize {
@@ -484,6 +539,9 @@ pub struct AppConfig {
     #[serde(default)]
     pub custom_theme: CustomThemeColors,
     pub shape: HudShape,
+    pub placement: HudPlacement,
+    /// False only until first-run setup has been finished or skipped.
+    pub setup_done: bool,
     #[serde(default)]
     pub display_mode: DisplayMode,
     pub hover_expand: bool,
@@ -510,6 +568,7 @@ pub struct AppConfig {
     pub fullscreen_overlay_mode: bool,
     pub hide_function_key: u8,
     pub capture_shortcut: crate::commands::hotkey::Hotkey,
+    pub mic_shortcut: crate::commands::hotkey::Hotkey,
     pub capture_save_without_asking: bool,
     pub capture_folder: String,
     /// Where recordings are saved. Empty for Videos/Recordings.
@@ -575,6 +634,8 @@ impl Default for AppConfig {
             pastel_palette: PastelPalette::Lavender,
             custom_theme: CustomThemeColors::default(),
             shape: HudShape::Notch,
+            placement: HudPlacement::Top,
+            setup_done: true,
             display_mode: DisplayMode::Primary,
             hover_expand: true,
             hover_delay_ms: 150,
@@ -594,6 +655,7 @@ impl Default for AppConfig {
             fullscreen_overlay_mode: true,
             hide_function_key: 8,
             capture_shortcut: Default::default(),
+            mic_shortcut: crate::commands::hotkey::Hotkey::MIC,
             capture_save_without_asking: false,
             capture_folder: String::new(),
             recording_folder: String::new(),
@@ -780,14 +842,19 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
-        let path = config_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
-                cfg.widgets.migrate();
-                return cfg;
-            }
+        match fs::read_to_string(config_path()) {
+            Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(mut cfg) => {
+                    cfg.widgets.migrate();
+                    cfg
+                }
+                Err(_) => Self::default(),
+            },
+            Err(err) => Self {
+                setup_done: err.kind() != std::io::ErrorKind::NotFound,
+                ..Self::default()
+            },
         }
-        Self::default()
     }
 
     pub fn save(&self) {
@@ -816,7 +883,7 @@ mod tests {
             assert_eq!(tabs.widgets, enabled);
             assert!(tabs.media);
         }
-        assert!(EnabledTabs::default().all_enabled());
+        assert_eq!(EnabledTabs::default().enabled_count(), 10);
     }
 
     #[test]
@@ -841,6 +908,13 @@ mod tests {
             assert_eq!(restored.browser_bar_color, Some([255, 80, 25]));
             assert_eq!(restored.browser_hover_seconds, 1.2);
         }
+    }
+
+    #[test]
+    fn existing_configs_stay_at_the_top_and_skip_setup() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.placement, HudPlacement::Top);
+        assert!(config.setup_done);
     }
 
     #[test]

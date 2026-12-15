@@ -170,18 +170,14 @@ pub enum MediaCommand {
     SeekTo(f64),
 }
 
-/// Tells the user once that another app already owns the Ctrl+Alt+M mic shortcut.
-pub(crate) fn mic_shortcut_unavailable(tx: &Sender<PlatformEvent>) {
-    let _ = tx.send(PlatformEvent::NotificationReceived(NotificationEntry {
-        id: 9_999,
-        app_name: "Skar".into(),
-        title: "Ctrl+Alt+M is taken".into(),
-        body: "Another app uses this shortcut. Toggle the mic from the HUD's mic button or the tray menu."
-            .into(),
-        timestamp: Local::now(),
-        is_urgent: false,
-        ..Default::default()
-    }));
+static EVENTS: std::sync::OnceLock<Sender<PlatformEvent>> = std::sync::OnceLock::new();
+
+/// The global mic shortcut. It's handled off the UI thread, so it works while the HUD sleeps.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn mic_shortcut_pressed() {
+    if let Some(tx) = EVENTS.get() {
+        let _ = tx.send(PlatformEvent::GlobalMicMuteTriggered);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,7 +324,7 @@ pub fn pick_monitor(
             .find(|m| m.name == *name)
             .map(|m| m.geometry)
             .unwrap_or_else(primary_or_first),
-        DisplayMode::FollowCursor => cursor
+        DisplayMode::FollowCursor | DisplayMode::All => cursor
             .and_then(|(cx, cy)| {
                 monitors.iter().find(|m| {
                     let g = m.geometry;
@@ -371,6 +367,7 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 }
 
 pub fn start_platform_services(event_tx: Sender<PlatformEvent>) {
+    let _ = EVENTS.set(event_tx.clone());
     #[cfg(target_os = "linux")]
     {
         linux::start_platform_services(event_tx);
@@ -405,6 +402,41 @@ pub fn configure_hud_window(
     }
 }
 
+/// The part of `monitor` that panels and the taskbar leave free.
+pub fn work_area(monitor: MonitorGeometry) -> MonitorGeometry {
+    #[cfg(target_os = "linux")]
+    {
+        linux::work_area(monitor)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::work_area(monitor)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        monitor
+    }
+}
+
+/// Shows only `clip` of a window, and lets clicks outside `input` through where the
+/// platform can tell the two apart. Both are `[left, top, right, bottom]` in pixels.
+pub fn set_window_clip(title: &str, clip: [i32; 4], input: [i32; 4]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::set_window_clip(title, clip, input)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = input;
+        windows::set_window_clip(title, clip)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (title, clip, input);
+        true
+    }
+}
+
 #[allow(dead_code)]
 pub fn set_window_bounds_atomic(title: &str, x: i32, y: i32, w: u32, h: u32) {
     #[cfg(target_os = "linux")]
@@ -427,7 +459,11 @@ pub fn get_window_outer_pos(title: &str) -> Option<(i32, i32)> {
     {
         linux::get_window_outer_pos(title)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::get_window_client_origin(title)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = title;
         None

@@ -1,5 +1,9 @@
-use super::*;
+use super::layout::*;
+use crate::hud::widgets;
 use crate::services::agents::{hooks, HarnessKind};
+use crate::state::SharedState;
+use egui::{Color32, CornerRadius, Frame, RichText, Ui};
+use std::time::Instant;
 
 /// "Connect" rows for tools whose hooks can report to Skar, with a preview before any edit.
 #[derive(Default)]
@@ -30,71 +34,89 @@ impl AgentHooksUi {
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
+        st: &mut SharedState,
         pal: &SettingsPalette,
         highlight: Option<(&'static str, Instant)>,
     ) {
         self.refresh();
-        page_header(
+        page_header_with_tab(
             ui,
+            st,
             pal,
-            "Agent Connections",
-            "Get instant status updates from your coding agents.",
+            highlight,
+            "AI agents",
+            "tab_agents",
+            |tabs| &mut tabs.agents,
         );
+
         if self.tools.is_empty() {
-            ui.label(
-                RichText::new("Supported tools appear here once you've used them.")
-                    .size(12.0)
-                    .color(pal.text_secondary),
-            );
+            record_id("agent_hooks");
+            group(ui, pal, highlight, Some("Agent connections"), |g, ui| {
+                g.custom(ui, |ui| {
+                    ui.label(
+                        RichText::new("Supported tools appear here once you've used them.")
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                });
+            });
             return;
         }
-        for (index, (tool, connected)) in self.tools.clone().into_iter().enumerate() {
-            let mut clicked = false;
-            setting_row(
-                ui,
-                pal,
-                highlight,
-                // Search jumps to the first row.
-                if index == 0 { "agent_hooks" } else { tool.slug() },
-                tool.display_name(),
-                Some(if connected {
-                    "Connected. Status updates are instant."
-                } else {
-                    "Let it tell Skar when it starts, finishes or needs you"
-                }),
-                |ui| {
-                    clicked = widgets::pill_button(
-                        ui,
-                        if connected { "Disconnect" } else { "Connect" },
-                        pal.hover,
-                        pal.text_primary,
-                        &pal.theme_palette(),
-                    )
-                    .clicked();
-                },
-            );
-            if clicked {
-                self.message = None;
-                let open = self.pending.take().is_some_and(|change| change.tool == tool);
-                if !open {
-                    match hooks::plan(tool, !connected) {
-                        Ok(change) => self.pending = Some(change),
-                        Err(err) => self.message = Some((tool, Err(err))),
+
+        group(ui, pal, highlight, Some("Agent connections"), |g, ui| {
+            for (index, (tool, connected)) in self.tools.clone().into_iter().enumerate() {
+                let mut clicked = false;
+                g.row(
+                    ui,
+                    // Search jumps to the first row.
+                    if index == 0 {
+                        "agent_hooks"
+                    } else {
+                        tool.slug()
+                    },
+                    tool.display_name(),
+                    Some(if connected {
+                        "Connected. Status updates are instant."
+                    } else {
+                        "Let it tell Skar when it starts, finishes or needs you"
+                    }),
+                    |ui| {
+                        clicked = widgets::pill_button(
+                            ui,
+                            if connected { "Disconnect" } else { "Connect" },
+                            pal.hover,
+                            pal.text_primary,
+                            &pal.theme_palette(),
+                        )
+                        .clicked();
+                    },
+                );
+                if clicked {
+                    self.message = None;
+                    let open = self.pending.take().is_some_and(|change| change.tool == tool);
+                    if !open {
+                        match hooks::plan(tool, !connected) {
+                            Ok(change) => self.pending = Some(change),
+                            Err(err) => self.message = Some((tool, Err(err))),
+                        }
                     }
                 }
+                if self.pending.as_ref().is_some_and(|change| change.tool == tool) {
+                    g.note(ui, |ui| {
+                        self.draw_preview(ui, pal);
+                    });
+                }
+                if let Some((_, result)) = self.message.as_ref().filter(|(of, _)| *of == tool) {
+                    let (text, color) = match result {
+                        Ok(text) => (*text, pal.text_secondary),
+                        Err(text) => (text.as_str(), pal.danger),
+                    };
+                    g.note(ui, |ui| {
+                        ui.label(RichText::new(text).size(11.5).color(color));
+                    });
+                }
             }
-            if self.pending.as_ref().is_some_and(|change| change.tool == tool) {
-                self.draw_preview(ui, pal);
-            }
-            if let Some((_, result)) = self.message.as_ref().filter(|(of, _)| *of == tool) {
-                let (text, color) = match result {
-                    Ok(text) => (*text, pal.text_secondary),
-                    Err(text) => (text.as_str(), pal.danger),
-                };
-                ui.label(RichText::new(text).size(11.5).color(color));
-                ui.add_space(6.0);
-            }
-        }
+        });
     }
 
     fn draw_preview(&mut self, ui: &mut Ui, pal: &SettingsPalette) {
@@ -104,7 +126,11 @@ impl AgentHooksUi {
         ui.label(
             RichText::new(format!(
                 "{} {}. A backup is saved next to it.",
-                if change.connect { "Adds this to" } else { "Removes this from" },
+                if change.connect {
+                    "Adds this to"
+                } else {
+                    "Removes this from"
+                },
                 change.path.display()
             ))
             .size(11.5)
@@ -148,7 +174,7 @@ impl AgentHooksUi {
             )
             .clicked();
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         if save {
             let result = hooks::apply(change).map(|()| match (change.connect, change.tool) {
                 (true, HarnessKind::CodexCli) => {

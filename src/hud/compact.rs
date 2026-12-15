@@ -5,6 +5,7 @@ use crate::state::{AppStateHandle, OsdKind, SharedState};
 use crate::theme::{rich_medium, rich_semibold, ThemePalette};
 use chrono::Local;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Ui, Vec2};
+use rust_i18n::t;
 use std::time::{Duration, Instant};
 
 /// Returns `true` if an interactive button (Toast Snooze / Dismiss, or Recording Stop) was
@@ -19,17 +20,9 @@ pub fn draw_compact_bar(
 ) -> bool {
     let mut consumed_click = false;
     // Transient Volume / Brightness OSD (covers everything, even a toast, for ~1.5 s)
-    if st.config.osd_enabled {
-        if let Some(osd) = st.controls.osd {
-            let now = Instant::now();
-            if osd.age(now) < crate::state::ControlsOsd::VISIBLE_SECS {
-                let alpha = if st.config.reduce_motion {
-                    1.0
-                } else {
-                    osd.eased(now)
-                };
-                ui.horizontal_centered(|ui| {
-                    ui.set_opacity(alpha);
+    if let Some((osd, alpha)) = osd_active(st, Instant::now()) {
+        ui.horizontal_centered(|ui| {
+            ui.set_opacity(alpha);
                     ui.spacing_mut().item_spacing.x = 8.0;
                     match osd.kind {
                         OsdKind::Volume | OsdKind::Brightness => {
@@ -141,8 +134,6 @@ pub fn draw_compact_bar(
                     }
                 });
                 return false;
-            }
-        }
     }
 
     // Active toast / in-game reminder banner
@@ -172,7 +163,7 @@ pub fn draw_compact_bar(
                     18.0,
                     pal.surface_hover,
                     pal.text_secondary,
-                    "Dismiss",
+                    &t!("toast.dismiss"),
                 )
                 .clicked()
                 {
@@ -181,7 +172,7 @@ pub fn draw_compact_bar(
                 }
                 if toast.is_reminder
                     && widgets::pill_button(ui, "5m", pal.surface_hover, pal.text_primary, pal)
-                        .on_hover_text("Snooze 5 min")
+                        .on_hover_text(&*t!("toast.snooze_5m"))
                         .clicked()
                 {
                     snooze_5m = true;
@@ -206,31 +197,12 @@ pub fn draw_compact_bar(
     // Trailing: Album-tinted 4-bar audio visualizer + minimal status glyphs
     // Show media in the collapsed notch ONLY while actively playing; when paused,
     // return the notch to clean idle slots while keeping the last track in the expanded Media tab.
-    let show_compact_media = st.media.has_track() && st.media.status == PlaybackStatus::Playing;
-    let agent_attention = st.config.enabled_tabs.agents
-        && st
-            .agents
-            .iter()
-            .any(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention);
-    let agent_running = st.config.enabled_tabs.agents
-        && st
-            .agents
-            .iter()
-            .any(|a| a.status == crate::services::agents::AgentStatus::Running);
+    let show_compact_media = show_compact_media(st);
+    let (agent_attention, agent_running) = agent_status_flags(st);
 
     ui.horizontal_centered(|ui| {
         if show_compact_media {
-            if let Some(tex) = album_tex {
-                ui.add(
-                    egui::Image::from_texture(tex)
-                        .fit_to_exact_size(Vec2::splat(19.0))
-                        .corner_radius(5.5),
-                );
-            } else {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 5.5, pal.accent_soft);
-                paint_icon(ui.painter(), Icon::Music, r.center(), 10.5, pal.accent);
-            }
+            draw_album_thumb(ui, album_tex, pal);
             // Reserve exact space for the trailing wing (media right slot + status glyphs)
             // so long media titles truncate cleanly with "…" BEFORE reaching the right wing.
             let mut right_reserve = match st.config.compact_media_right {
@@ -241,7 +213,7 @@ pub fn draw_compact_bar(
                 crate::config::MediaRightSlot::Battery => 26.0_f32,
                 crate::config::MediaRightSlot::Off => 8.0_f32,
             };
-            if st.config.enabled_tabs.notifications && st.unread_notifications > 0 {
+            if has_unread_notifications(st) {
                 right_reserve += 12.0;
             }
             if agent_attention || agent_running {
@@ -322,8 +294,7 @@ pub fn draw_compact_bar(
                             ui,
                             pal.accent,
                             // The capture is taken before the speaker volume, so mute is checked here.
-                            st.controls.muted
-                                || (st.controls.volume_initialized && st.controls.volume == 0),
+                            is_eq_muted(st),
                         );
                     }
                     crate::config::MediaRightSlot::Time => {
@@ -342,24 +313,13 @@ pub fn draw_compact_bar(
                 }
             }
 
-            if st.config.enabled_tabs.notifications && st.unread_notifications > 0 {
+            if has_unread_notifications(st) {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.2, pal.danger);
             }
 
             if agent_attention || agent_running {
-                let col = if agent_attention {
-                    pal.warning
-                } else {
-                    pal.accent
-                };
-                let speed = if agent_attention { 4.2 } else { 2.8 };
-                let pulse = (time_secs * speed).sin() * 0.5 + 0.5;
-                let alpha = (145.0 + pulse * 110.0) as u8;
-                let icon_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha);
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                paint_icon(ui.painter(), Icon::Terminal, r.center(), 11.5, icon_col);
-                ui.ctx().request_repaint_after(Duration::from_millis(90));
+                draw_agent_pulse(ui, agent_attention, pal, time_secs);
             }
 
             if !show_compact_media {
@@ -578,44 +538,120 @@ fn draw_notch_slot(
             }
         }
         NotchSlot::Battery => {
-            if let Some(pct) = st.battery.percent {
-                let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
-                let ring_col = if pct > 20 { pal.success } else { pal.danger };
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                let center = r.center();
-                let radius = 6.2_f32;
-                let p = ui.painter();
-
-                // Hollow circular track
-                p.circle_stroke(center, radius, egui::Stroke::new(1.8_f32, pal.toggle_off));
-
-                // Progress arc clockwise from 12 o'clock
-                let segs = ((frac * 28.0).ceil() as usize).max(2);
-                if frac > 0.01 {
-                    let mut pts = Vec::with_capacity(segs + 1);
-                    let start = -std::f32::consts::FRAC_PI_2;
-                    let sweep = std::f32::consts::TAU * frac;
-                    for i in 0..=segs {
-                        let a = start + sweep * (i as f32 / segs as f32);
-                        pts.push(Pos2::new(
-                            center.x + a.cos() * radius,
-                            center.y + a.sin() * radius,
-                        ));
-                    }
-                    p.add(egui::Shape::line(pts, egui::Stroke::new(1.9_f32, ring_col)));
-                }
-                let tip = if st.battery.charging {
-                    format!("Battery: {pct}% (Charging)")
-                } else {
-                    format!("Battery: {pct}%")
-                };
-                resp.on_hover_text(tip);
-            }
+            draw_battery_ring(ui, st, pal);
         }
     }
 }
 
-fn draw_dynamic_eq(ui: &mut Ui, color: Color32, muted: bool) {
+pub(super) fn osd_active(st: &SharedState, now: Instant) -> Option<(crate::state::ControlsOsd, f32)> {
+    if !st.config.osd_enabled {
+        return None;
+    }
+    let osd = st.controls.osd?;
+    if osd.age(now) >= crate::state::ControlsOsd::VISIBLE_SECS {
+        return None;
+    }
+    let alpha = if st.config.reduce_motion {
+        1.0
+    } else {
+        osd.eased(now)
+    };
+    Some((osd, alpha))
+}
+
+pub(super) fn show_compact_media(st: &SharedState) -> bool {
+    st.media.has_track() && st.media.status == PlaybackStatus::Playing
+}
+
+pub(super) fn agent_status_flags(st: &SharedState) -> (bool, bool) {
+    if !st.config.enabled_tabs.agents {
+        return (false, false);
+    }
+    let attention = st
+        .agents
+        .iter()
+        .any(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention);
+    let running = st
+        .agents
+        .iter()
+        .any(|a| a.status == crate::services::agents::AgentStatus::Running);
+    (attention, running)
+}
+
+pub(super) fn has_unread_notifications(st: &SharedState) -> bool {
+    st.config.enabled_tabs.notifications && st.unread_notifications > 0
+}
+
+pub(super) fn is_eq_muted(st: &SharedState) -> bool {
+    st.controls.muted || (st.controls.volume_initialized && st.controls.volume == 0)
+}
+
+pub(super) fn draw_album_thumb(
+    ui: &mut Ui,
+    album_tex: Option<&TextureHandle>,
+    pal: &ThemePalette,
+) {
+    if let Some(tex) = album_tex {
+        ui.add(
+            egui::Image::from_texture(tex)
+                .fit_to_exact_size(Vec2::splat(19.0))
+                .corner_radius(5.5),
+        );
+    } else {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 5.5, pal.accent_soft);
+        paint_icon(ui.painter(), Icon::Music, r.center(), 10.5, pal.accent);
+    }
+}
+
+pub(super) fn draw_agent_pulse(ui: &mut Ui, attention: bool, pal: &ThemePalette, time_secs: f64) {
+    let col = if attention { pal.warning } else { pal.accent };
+    let speed = if attention { 4.2 } else { 2.8 };
+    let pulse = (time_secs * speed).sin() * 0.5 + 0.5;
+    let alpha = (145.0 + pulse * 110.0) as u8;
+    let icon_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha);
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+    paint_icon(ui.painter(), Icon::Terminal, r.center(), 11.5, icon_col);
+    ui.ctx().request_repaint_after(Duration::from_millis(90));
+}
+
+pub(super) fn draw_battery_ring(ui: &mut Ui, st: &SharedState, pal: &ThemePalette) {
+    if let Some(pct) = st.battery.percent {
+        let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
+        let ring_col = if pct > 20 { pal.success } else { pal.danger };
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+        let center = r.center();
+        let radius = 6.2_f32;
+        let p = ui.painter();
+
+        // Hollow circular track
+        p.circle_stroke(center, radius, egui::Stroke::new(1.8_f32, pal.toggle_off));
+
+        // Progress arc clockwise from 12 o'clock
+        let segs = ((frac * 28.0).ceil() as usize).max(2);
+        if frac > 0.01 {
+            let mut pts = Vec::with_capacity(segs + 1);
+            let start = -std::f32::consts::FRAC_PI_2;
+            let sweep = std::f32::consts::TAU * frac;
+            for i in 0..=segs {
+                let a = start + sweep * (i as f32 / segs as f32);
+                pts.push(Pos2::new(
+                    center.x + a.cos() * radius,
+                    center.y + a.sin() * radius,
+                ));
+            }
+            p.add(egui::Shape::line(pts, egui::Stroke::new(1.9_f32, ring_col)));
+        }
+        let tip = if st.battery.charging {
+            format!("Battery: {pct}% (Charging)")
+        } else {
+            format!("Battery: {pct}%")
+        };
+        resp.on_hover_text(tip);
+    }
+}
+
+pub(super) fn draw_dynamic_eq(ui: &mut Ui, color: Color32, muted: bool) {
     let levels = crate::services::spectrum::levels();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 13.0), egui::Sense::hover());
     let p = ui.painter();
@@ -631,7 +667,7 @@ fn draw_dynamic_eq(ui: &mut Ui, color: Color32, muted: bool) {
     }
 }
 
-fn draw_mini_ring(ui: &mut Ui, progress: f32, accent: Color32, track: Color32) {
+pub(super) fn draw_mini_ring(ui: &mut Ui, progress: f32, accent: Color32, track: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
     let p = ui.painter();
     let center = rect.center();

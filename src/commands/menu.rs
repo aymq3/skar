@@ -6,24 +6,30 @@ use crate::{
 };
 use egui::*;
 use std::io::{self, BufRead, Write};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 pub fn run(config: AppConfig) -> eframe::Result<()> {
     let mut args = std::env::args().skip(2);
     let mut prompt = "Select an item…".to_owned();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--placeholder" | "-p" => {
-                if let Some(v) = args.next() {
-                    prompt = v
+            "--placeholder" | "-p" => match args.next() {
+                Some(v) => prompt = v,
+                None => {
+                    eprintln!("Missing value for {arg}");
+                    std::process::exit(2);
                 }
-            }
+            },
             "--help" | "-h" => {
                 println!("skar dmenu [-p prompt]  (reads lines from stdin, writes one selection)");
                 return Ok(());
             }
             _ => {
                 eprintln!("Unknown option {arg}");
-                return Ok(());
+                std::process::exit(2);
             }
         }
     }
@@ -34,10 +40,11 @@ pub fn run(config: AppConfig) -> eframe::Result<()> {
         .filter(|s| !s.is_empty())
         .collect();
     if items.is_empty() {
-        return Ok(());
+        std::process::exit(1);
     }
     let theme =
-        ThemePalette::from_config(config.theme, config.pastel_palette, &config.custom_theme);
+        ThemePalette::from_config(config.theme, config.pastel_palette, &config.custom_theme)
+            .standalone();
     let prefs = config.commands;
     let height = 86. + prefs.rows.clamp(4, 10) as f32 * if prefs.dense { 30. } else { 40. };
     let opts = eframe::NativeOptions {
@@ -50,6 +57,8 @@ pub fn run(config: AppConfig) -> eframe::Result<()> {
         centered: true,
         ..Default::default()
     };
+    let picked = Arc::new(AtomicBool::new(false));
+    let picked_flag = picked.clone();
     eframe::run_native(
         "Skar Picker",
         opts,
@@ -64,9 +73,14 @@ pub fn run(config: AppConfig) -> eframe::Result<()> {
                 query: String::new(),
                 selected: 0,
                 done: false,
+                picked: picked_flag,
             }))
         }),
-    )
+    )?;
+    if !picked.load(Ordering::Relaxed) {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 struct Picker {
     theme: ThemePalette,
@@ -76,6 +90,7 @@ struct Picker {
     query: String,
     selected: usize,
     done: bool,
+    picked: Arc<AtomicBool>,
 }
 impl eframe::App for Picker {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
@@ -86,6 +101,7 @@ impl eframe::App for Picker {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.done = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
@@ -118,6 +134,9 @@ impl eframe::App for Picker {
                 if rows.is_empty() {
                     ui.label("No results");
                     return;
+                }
+                if self.selected >= rows.len() {
+                    self.selected = rows.len() - 1;
                 }
                 let down = ctx.input(|i| i.key_pressed(Key::ArrowDown));
                 let up = ctx.input(|i| i.key_pressed(Key::ArrowUp));
@@ -168,6 +187,7 @@ impl eframe::App for Picker {
                 );
                 if let Some(i) = pick {
                     let _ = writeln!(io::stdout().lock(), "{}", rows[i].1);
+                    self.picked.store(true, Ordering::Relaxed);
                     self.done = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }

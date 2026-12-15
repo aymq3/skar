@@ -3,6 +3,7 @@ pub mod agents_tab;
 mod backdrop;
 pub mod clipboard_tab;
 pub mod compact;
+mod compact_vertical;
 pub mod controls_tab;
 mod dashboard;
 pub mod downloads_tab;
@@ -10,7 +11,9 @@ pub mod icons;
 pub mod launcher_tab;
 mod command_palette;
 pub mod media_tab;
+mod mirrors;
 pub mod notifications_tab;
+pub mod placement;
 pub mod recording_tab;
 #[allow(dead_code)]
 pub mod settings_tab;
@@ -21,18 +24,47 @@ mod switcher;
 pub mod shelf_tab;
 pub mod widgets;
 
-use crate::config::{DisplayMode, HudShape, ThemeKind};
+#[cfg(target_os = "linux")]
+pub use mirrors::bar_titles;
+
+use crate::config::{AppConfig, DisplayMode, HudPlacement, HudShape, ThemeKind};
 use crate::platform::{self, MonitorGeometry, MonitorInfo, PlaybackStatus};
 use crate::state::{AppStateHandle, HudTab};
 use crate::theme::ThemePalette;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2, ViewportCommand};
+use rust_i18n::t;
 use std::time::{Duration, Instant};
 
 pub const WINDOW_TITLE: &str = "Skar";
 const EXPANDED_WIDTH: f32 = 432.0;
 const MAX_EXPANDED_HEIGHT: f32 = dashboard::PANEL_HEIGHT;
-#[cfg(target_os = "windows")]
-pub const WINDOW_CANVAS_SIZE: Vec2 = Vec2::new(EXPANDED_WIDTH + 40.0, MAX_EXPANDED_HEIGHT + 22.0);
+/// The window keeps this size while the HUD opens and closes; everything around the shell is
+/// transparent and click-through. It has room for the notch's ears, the island's margin and
+/// the spring's overshoot.
+pub const WINDOW_CANVAS_SIZE: Vec2 = Vec2::new(EXPANDED_WIDTH + 64.0, MAX_EXPANDED_HEIGHT + 64.0);
+
+/// Where the window opens, before its scale is known: size in points and position in pixels.
+pub fn initial_window(config: &AppConfig) -> (Vec2, Pos2) {
+    if platform::is_wayland_session() {
+        return (Vec2::new(232.0, 44.0), Pos2::ZERO);
+    }
+    let monitor = platform::pick_monitor(
+        &config.display_mode,
+        &platform::list_monitors(),
+        platform::get_cursor_pos(),
+    );
+    let area = hud_area(monitor, config.placement);
+    let (x, y) = placement::window_origin(area, config.placement, mirrors::canvas_pixels(1.0));
+    (WINDOW_CANVAS_SIZE, Pos2::new(x as f32, y as f32))
+}
+
+fn hud_area(monitor: MonitorGeometry, placement: HudPlacement) -> MonitorGeometry {
+    if placement == HudPlacement::Top {
+        monitor
+    } else {
+        placement::area(monitor, platform::work_area(monitor))
+    }
+}
 
 /// Whether another program owns Alt+Tab, so Skar's switcher cannot take it.
 #[cfg(target_os = "linux")]
@@ -45,6 +77,13 @@ pub struct SkarApp {
     active_tab: HudTab,
     monitor: MonitorGeometry,
     monitors: Vec<MonitorInfo>,
+    /// Where the HUD may go on its monitor, for the monitor and placement it was measured for.
+    area: (MonitorGeometry, MonitorGeometry, HudPlacement),
+    mirrors: mirrors::Mirrors,
+    /// Where the HUD may go on the other monitors, for the placement it was measured with.
+    other_areas: (HudPlacement, Vec<(platform::MonitorGeometry, platform::MonitorGeometry)>),
+    /// Wayland can't place, clip or anchor windows, so there the window resizes instead.
+    wayland: bool,
     last_monitor_refresh_at: Instant,
     last_follow_cursor_poll_at: Instant,
     follow_cursor_candidate: Option<(MonitorGeometry, Instant)>,
@@ -56,8 +95,8 @@ pub struct SkarApp {
     spring_vel: f32,
     panel_h_pos: f32,
     panel_h_vel: f32,
-    compact_w_pos: f32,
-    compact_w_vel: f32,
+    compact_size: Vec2,
+    compact_vel: Vec2,
     last_applied_palette: Option<ThemePalette>,
     ambient_primary: [f32; 3],
     ambient_secondary: [f32; 3],
@@ -73,7 +112,6 @@ pub struct SkarApp {
     hover_entered_at: Option<Instant>,
     last_hovered_at: Option<Instant>,
     last_state_flip_at: Instant,
-    #[cfg(not(target_os = "windows"))]
     collapse_settled_at: Option<Instant>,
     last_center_check_at: Instant,
     last_frame_at: Instant,
@@ -83,10 +121,7 @@ pub struct SkarApp {
     /// repaint in egui, so it is only sent on change; sending it each frame kept the HUD
     /// redrawing ~40 times a second while idle.
     last_visible: Option<bool>,
-    #[cfg(target_os = "windows")]
-    last_window_clip: Option<[i32; 4]>,
-    #[cfg(target_os = "linux")]
-    last_linux_pos: Option<(i32, i32)>,
+    last_window_clip: Option<([i32; 4], [i32; 4])>,
     last_shell_rect: Option<Rect>,
     window_configured_once: bool,
     startup_frames: u32,
@@ -97,8 +132,8 @@ pub struct SkarApp {
     commands: command_palette::Palette,
     settings_win: settings_window::SettingsWindowState,
     search_screen: screen_search::SearchScreen,
-    last_capture_shortcut: Option<crate::commands::hotkey::Hotkey>,
-    capture_bind_tried_at: Instant,
+    capture_key: ShortcutBinding,
+    mic_key: ShortcutBinding,
     last_capture_options: Option<(bool, String, bool)>,
     #[cfg(any(windows, target_os = "linux"))]
     switcher: Option<switcher::Switcher>,
@@ -111,13 +146,67 @@ pub struct SkarApp {
 /// Extra notch height while the volume/brightness pop-up is showing.
 const OSD_DROP: f32 = 16.0;
 
+/// Keeps a recorded global shortcut registered.
+#[derive(Default)]
+struct ShortcutBinding {
+    bound: Option<crate::commands::hotkey::Hotkey>,
+    tried: Option<(crate::commands::hotkey::Hotkey, Instant)>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl ShortcutBinding {
+    /// Registers `key` if it changed. Returns whether another app owns it, once that's known.
+    fn update(
+        &mut self,
+        (key, busy): (crate::commands::hotkey::Hotkey, bool),
+        bind: impl FnOnce(crate::commands::hotkey::Hotkey) -> Option<bool>,
+    ) -> Option<bool> {
+        let wait = if self.bound != Some(key) {
+            // Not possible yet, for example because the tray window isn't open.
+            Duration::from_millis(250)
+        } else if busy {
+            // Freeing it in the desktop's settings is enough.
+            Duration::from_secs(5)
+        } else {
+            return None;
+        };
+        if self.tried.is_some_and(|(last, at)| last == key && at.elapsed() < wait) {
+            return None;
+        }
+        self.tried = Some((key, Instant::now()));
+        let ok = bind(key)?;
+        self.bound = Some(key);
+        Some(!ok)
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn notify_taken(
+    st: &mut crate::state::SharedState,
+    title: &str,
+    key: crate::commands::hotkey::Hotkey,
+    page: &str,
+) {
+    st.push_notification(
+        title,
+        format!("{} is taken", key.label()),
+        format!("Another app or your desktop uses this key. Remove it there, or pick another shortcut in Settings → {page}."),
+        false,
+        false,
+    );
+}
+
 impl SkarApp {
     pub fn new(state: AppStateHandle, ctx: &egui::Context) -> Self {
         crate::services::set_ui_context(ctx.clone());
         let monitors = platform::list_monitors();
-        let display_mode = state
+        let (display_mode, placement) = state
             .lock()
-            .map(|s| s.config.display_mode.clone())
+            .map(|s| (s.config.display_mode.clone(), s.config.placement))
+            .unwrap_or_default();
+        let settings_win = state
+            .lock()
+            .map(|s| settings_window::SettingsWindowState::new(&s.config))
             .unwrap_or_default();
         let monitor = platform::pick_monitor(&display_mode, &monitors, platform::get_cursor_pos());
         let now = Instant::now();
@@ -126,6 +215,10 @@ impl SkarApp {
             active_tab: HudTab::Media,
             monitor,
             monitors,
+            area: (monitor, hud_area(monitor, placement), placement),
+            mirrors: Default::default(),
+            other_areas: Default::default(),
+            wayland: platform::is_wayland_session(),
             last_monitor_refresh_at: now,
             last_follow_cursor_poll_at: now,
             follow_cursor_candidate: None,
@@ -137,8 +230,8 @@ impl SkarApp {
             spring_vel: 0.0,
             panel_h_pos: 174.0,
             panel_h_vel: 0.0,
-            compact_w_pos: 200.0,
-            compact_w_vel: 0.0,
+            compact_size: Vec2::new(200.0, 28.0),
+            compact_vel: Vec2::ZERO,
             last_applied_palette: None,
             ambient_primary: [10.0, 132.0, 255.0],
             ambient_secondary: [94.0, 92.0, 230.0],
@@ -154,17 +247,13 @@ impl SkarApp {
             hover_entered_at: None,
             last_hovered_at: None,
             last_state_flip_at: Instant::now(),
-            #[cfg(not(target_os = "windows"))]
             collapse_settled_at: Instant::now().checked_sub(Duration::from_secs(1)),
             last_center_check_at: Instant::now(),
             last_frame_at: Instant::now(),
             fps_smooth: 60.0,
             last_window_rect: None,
             last_visible: None,
-            #[cfg(target_os = "windows")]
             last_window_clip: None,
-            #[cfg(target_os = "linux")]
-            last_linux_pos: None,
             last_shell_rect: None,
             window_configured_once: false,
             startup_frames: 0,
@@ -173,10 +262,10 @@ impl SkarApp {
             dashboard_ui: dashboard::DashboardUi::default(),
             launcher_ui: launcher_tab::LauncherUiState::default(),
             commands: Default::default(),
-            settings_win: settings_window::SettingsWindowState::default(),
+            settings_win,
             search_screen: screen_search::SearchScreen::default(),
-            last_capture_shortcut: None,
-            capture_bind_tried_at: now,
+            capture_key: Default::default(),
+            mic_key: Default::default(),
             last_capture_options: None,
             #[cfg(any(windows, target_os = "linux"))]
             switcher: None,
@@ -202,14 +291,14 @@ impl eframe::App for SkarApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         {
-            let (capture_shortcut, capture_busy, save_without_asking, folder, light, mut requested) = {
+            let (capture_key, mic_key, save_without_asking, folder, light, mut requested) = {
                 let mut st = self
                     .state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 (
-                    st.config.capture_shortcut,
-                    st.capture_shortcut_busy,
+                    (st.config.capture_shortcut, st.capture_shortcut_busy),
+                    (st.config.mic_shortcut, st.mic_shortcut_busy),
                     st.config.capture_save_without_asking,
                     st.config.capture_folder.clone(),
                     st.config.settings_light_mode,
@@ -227,26 +316,23 @@ impl eframe::App for SkarApp {
             }
             #[cfg(any(windows, target_os = "linux"))]
             {
-                // A taken shortcut is retried, so freeing it in the desktop's settings is enough.
-                let retry = capture_busy
-                    && self.capture_bind_tried_at.elapsed() >= Duration::from_secs(5);
-                if self.last_capture_shortcut != Some(capture_shortcut) || retry {
-                    self.capture_bind_tried_at = Instant::now();
-                    if let Some(ok) = crate::commands::desktop::bind_capture(ctx, capture_shortcut)
-                    {
-                        self.last_capture_shortcut = Some(capture_shortcut);
-                        if let Ok(mut st) = self.state.lock() {
-                            let was_busy = st.capture_shortcut_busy;
-                            st.capture_shortcut_busy = !ok;
-                            if !ok && !was_busy {
-                                let name = capture_shortcut.label();
-                                st.push_notification(
-                                    "Screen Capture",
-                                    format!("{name} is taken"),
-                                    "Another app (often your desktop's screenshot tool) uses this key. Remove it in your desktop's keyboard settings, or pick another shortcut in Settings → Behavior.",
-                                    false,
-                                    false,
-                                );
+                use crate::commands::desktop;
+                let capture = self
+                    .capture_key
+                    .update(capture_key, |key| desktop::bind_capture(ctx, key));
+                let mic = self.mic_key.update(mic_key, |key| desktop::bind_mic(ctx, key));
+                if capture.is_some() || mic.is_some() {
+                    if let Ok(mut st) = self.state.lock() {
+                        if let Some(busy) = capture {
+                            st.capture_shortcut_busy = busy;
+                            if busy && !capture_key.1 {
+                                notify_taken(&mut st, "Screen Capture", capture_key.0, "Capture & recording");
+                            }
+                        }
+                        if let Some(busy) = mic {
+                            st.mic_shortcut_busy = busy;
+                            if busy && !mic_key.1 {
+                                notify_taken(&mut st, "Microphone", mic_key.0, "Controls");
                             }
                         }
                     }
@@ -293,9 +379,7 @@ impl eframe::App for SkarApp {
             self.last_monitor_refresh_at = now;
             self.monitors = platform::list_monitors();
         }
-        #[cfg(target_os = "windows")]
         let audit_position = now.duration_since(self.last_center_check_at) >= Duration::from_millis(400);
-        #[cfg(target_os = "windows")]
         if audit_position {
             self.last_center_check_at = now;
         }
@@ -315,7 +399,7 @@ impl eframe::App for SkarApp {
         let hover_pos = ctx.input(|i| i.pointer.hover_pos());
         // Anti-flicker hit test: while expanded, accept anywhere inside the expanded window bounds
         // so WM ConfigureNotify glitches during resize never cause an open<->close flicker loop!
-        let pointer_in_shell = if self.expanded {
+        let mut pointer_in_shell = if self.expanded {
             hover_pos.is_some()
         } else {
             match (hover_pos, self.last_shell_rect) {
@@ -334,13 +418,8 @@ impl eframe::App for SkarApp {
         let mut should_close = false;
         let mut is_animating = false;
         let mut need_media_repaint = false;
-        #[cfg(not(target_os = "windows"))]
-        let mut target_compact_w = 200.0f32;
         let mut compact_h = 28.0f32;
-        // The notch drops down a little while the volume/brightness pop-up is showing. The
-        // window takes the full height at once; only the drawn shape eases in and out.
-        #[cfg(not(target_os = "windows"))]
-        let mut osd_window_h = 0.0f32;
+        // The notch grows a little while the volume/brightness pop-up is showing.
         let mut osd_drop = 0.0f32;
         let expanded_w = EXPANDED_WIDTH;
         let target_panel_h = match self.active_tab {
@@ -358,10 +437,14 @@ impl eframe::App for SkarApp {
         };
         let max_expanded_h = MAX_EXPANDED_HEIGHT;
         let mut shape = HudShape::Notch;
-        let mut top_offset = 0.0f32;
+        let mut placement = HudPlacement::Top;
+        let mut gap = 0.0f32;
+        let mut upright = false;
+        let mut target_size = self.compact_size;
+        let mut mirror_targets = Vec::new();
         let mut visible = true;
         let mut mode = access::Mode::Normal;
-        let mut bar_width = 200.0;
+        let mut bar_length = 200.0f32;
         let mut configure_args = None;
         let mut always_on_top_pref = true;
         #[cfg(not(target_os = "windows"))]
@@ -401,6 +484,23 @@ impl eframe::App for SkarApp {
                     let target = platform::pick_monitor(&display_mode, &self.monitors, None);
                     if target != self.monitor {
                         self.monitor = target;
+                    }
+                }
+                DisplayMode::All => {
+                    self.follow_cursor_candidate = None;
+                    if let Some(monitor) = self.mirrors.pointed_at() {
+                        // Hand the HUD over closed; it opens under the pointer as usual.
+                        self.monitor = monitor;
+                        self.expanded = false;
+                        self.spring_pos = 0.0;
+                        self.spring_vel = 0.0;
+                        self.hover_entered_at = None;
+                        self.pending_click_open = None;
+                        self.collapse_wait_pointer_leave = false;
+                    }
+                    if !self.monitors.iter().any(|m| m.geometry == self.monitor) {
+                        self.monitor =
+                            platform::pick_monitor(&DisplayMode::Primary, &self.monitors, None);
                     }
                 }
                 DisplayMode::FollowCursor => {
@@ -493,45 +593,81 @@ impl eframe::App for SkarApp {
             }
 
             let scale = ctx.pixels_per_point().max(0.5);
-            let center = (self.monitor.x + self.monitor.width / 2) as f32;
-            let top = self.monitor.y as f32;
-            bar_width = st.config.browser_bar_length.clamp(*access::LENGTH.start(), *access::LENGTH.end());
-            let zone = access::bar_zone(center, top, bar_width, scale);
+            shape = st.config.shape;
+            placement = if self.wayland { HudPlacement::Top } else { st.config.placement };
+            gap = placement::edge_gap(shape, st.config.top_offset_px);
+            if layout_refreshed || (self.monitor, placement) != (self.area.0, self.area.2) {
+                self.area = (self.monitor, hud_area(self.monitor, placement), placement);
+            }
+            let area = self.area.1;
+            bar_length = st
+                .config
+                .browser_bar_length
+                .clamp(*access::LENGTH.start(), *access::LENGTH.end());
+            if placement.is_vertical() {
+                bar_length = bar_length.min(WINDOW_CANVAS_SIZE.y - 24.0);
+            }
+            let zone = access::bar_zone(area, placement, bar_length, scale);
+            let mut zones = vec![zone];
+            let mut screens = vec![(self.monitor.x, self.monitor.y)];
+            if layout_refreshed || self.other_areas.0 != placement {
+                self.other_areas = (placement, Vec::new());
+            }
+            if display_mode == DisplayMode::All && !self.wayland {
+                for other in self.monitors.iter().filter(|m| m.geometry != self.monitor) {
+                    // Cloned displays share one place and need one bar.
+                    if mirror_targets.iter().any(|t: &mirrors::Target| t.monitor == other.geometry) {
+                        continue;
+                    }
+                    let known = self.other_areas.1.iter().find(|(m, _)| *m == other.geometry);
+                    let area = known.map(|(_, area)| *area).unwrap_or_else(|| {
+                        let area = hud_area(other.geometry, placement);
+                        self.other_areas.1.push((other.geometry, area));
+                        area
+                    });
+                    let scale = self.mirrors.scale(mirror_targets.len()).unwrap_or(scale);
+                    zones.push(access::bar_zone(area, placement, bar_length, scale));
+                    screens.push((other.geometry.x, other.geometry.y));
+                    mirror_targets.push(mirrors::Target {
+                        monitor: other.geometry,
+                        area,
+                        mode: access::Mode::Normal,
+                    });
+                }
+            }
             let seconds = st.config.browser_hover_seconds.clamp(*access::DELAY.start(), *access::DELAY.end());
             let dwell = Duration::from_millis((seconds * 1000.0).round() as u64);
             let browser = st.config.browser_auto_hide && !st.config.pin_open;
             let key = st.config.hide_function_key;
-            mode = self.access.mode((visible && always_on_top_pref && (browser || key != 0))
-                .then_some(access::Options { key, browser, zone, dwell }));
+            let modes = self.access.modes((visible && always_on_top_pref && (browser || key != 0))
+                .then_some(access::Options { key, browser, zones, screens, dwell }));
+            let mut modes = modes.into_iter();
+            mode = modes.next().unwrap_or_default();
+            for (target, mode) in mirror_targets.iter_mut().zip(modes) {
+                target.mode = mode;
+            }
 
             // Global cursor screen-edge hover detection when Always on Top is disabled:
-            // hovering over the notch's usual top-center location temporarily raises & opens it!
+            // hovering over the notch's usual place temporarily raises & opens it!
             // Restoring hit testing need not generate a pointer event until the mouse moves.
-            let mut pointer_in_shell = pointer_in_shell || (mode == access::Mode::Reveal
+            pointer_in_shell |= mode == access::Mode::Reveal
                 && platform::get_cursor_pos()
-                    .is_some_and(|(x, y)| zone.contains(Pos2::new(x as f32, y as f32))));
+                    .is_some_and(|(x, y)| zone.contains(Pos2::new(x as f32, y as f32)));
             if !st.config.fullscreen_overlay_mode
                 && !self.expanded
                 && now.duration_since(self.last_global_cursor_at) >= Duration::from_millis(90)
             {
                 self.last_global_cursor_at = now;
                 if let Some((cx, cy)) = platform::get_cursor_pos() {
-                    let ppp_est = ctx.pixels_per_point().max(0.5);
-                    // Follow the bar's current width, which grows during playback.
-                    let zone_w = (st.config.compact_width_px.clamp(150.0, 360.0).max(self.compact_w_pos)
-                        * ppp_est) as i32;
-                    let zone_h = ((compact_h + 8.0) * ppp_est) as i32;
-                    let zone_x0 = self.monitor.x + (self.monitor.width - zone_w) / 2;
-                    let zone_y0 = self.monitor.y
-                        + if st.config.shape == HudShape::FloatingIsland {
-                            (st.config.top_offset_px * ppp_est) as i32
-                        } else {
-                            0
-                        };
-                    if cx >= zone_x0
-                        && cx <= zone_x0 + zone_w
-                        && cy >= zone_y0
-                        && cy <= zone_y0 + zone_h
+                    let canvas = Rect::from_min_size(Pos2::ZERO, WINDOW_CANVAS_SIZE);
+                    let bar = placement::shell_rect(canvas, placement, self.compact_size, gap);
+                    let (x, y) = placement::window_origin(
+                        area,
+                        placement,
+                        mirrors::canvas_pixels(scale),
+                    );
+                    let pointer = Pos2::new((cx - x) as f32 / scale, (cy - y) as f32 / scale);
+                    if bar.expand(8.0).contains(pointer)
                     {
                         pointer_in_shell = true;
                         if !self.temp_raised_for_hover {
@@ -796,10 +932,6 @@ impl eframe::App for SkarApp {
                 if left <= 0.0 {
                     st.controls.osd = None;
                 } else {
-                    #[cfg(not(target_os = "windows"))]
-                    {
-                        osd_window_h = OSD_DROP;
-                    }
                     if st.config.reduce_motion {
                         osd_drop = OSD_DROP;
                         ctx.request_repaint_after(Duration::from_secs_f32(left.max(0.01)));
@@ -852,32 +984,31 @@ impl eframe::App for SkarApp {
                 // Always stay narrower than expanded_w (432) so expanding NEVER shrinks the pill!
                 w.min(expanded_w - 24.0)
             };
-            #[cfg(not(target_os = "windows"))]
-            {
-                target_compact_w = if mode == access::Mode::Strip { bar_width } else { compact_w };
+            upright = placement.is_vertical()
+                && (st.controls.osd.is_some() || st.active_toast.is_none());
+            target_size = if upright {
+                Vec2::new(compact_h.max(compact_vertical::MIN_WIDTH), compact_vertical::length(&st))
+            } else {
+                Vec2::new(compact_w, compact_h)
+            };
+            if upright {
+                osd_drop = 0.0;
             }
 
-            // Spring compact_w smoothly so toasts / live activities morph instead of snapping!
+            // Spring the size smoothly so toasts / live activities morph instead of snapping!
             let cw_dt = dt.min(0.033);
             if !st.config.reduce_motion {
-                let cw_accel = (compact_w - self.compact_w_pos) * 280.0 - self.compact_w_vel * 34.0;
-                self.compact_w_vel += cw_accel * cw_dt;
-                self.compact_w_pos += self.compact_w_vel * cw_dt;
+                let accel = (target_size - self.compact_size) * 280.0 - self.compact_vel * 34.0;
+                self.compact_vel += accel * cw_dt;
+                self.compact_size += self.compact_vel * cw_dt;
             }
-            if st.config.reduce_motion
-                || ((compact_w - self.compact_w_pos).abs() < 0.4 && self.compact_w_vel.abs() < 0.8)
-            {
-                self.compact_w_pos = compact_w;
-                self.compact_w_vel = 0.0;
-            } else if !self.expanded {
+            let left = (target_size - self.compact_size).abs().max_elem();
+            if st.config.reduce_motion || (left < 0.4 && self.compact_vel.abs().max_elem() < 0.8) {
+                self.compact_size = target_size;
+                self.compact_vel = Vec2::ZERO;
+            } else if !self.expanded || !mirror_targets.is_empty() {
                 is_animating = true;
             }
-
-            shape = st.config.shape;
-            top_offset = match shape {
-                HudShape::Notch => 0.0,
-                HudShape::FloatingIsland => st.config.top_offset_px,
-            };
 
             let window_ready = cfg!(target_os = "windows") || self.startup_frames >= 6;
             if st.style_dirty || (!self.window_configured_once && window_ready) {
@@ -916,7 +1047,12 @@ impl eframe::App for SkarApp {
         }
         if !visible {
             // Settings lives in its own viewport and must stay usable while the HUD is hidden.
+            self.mirrors.clear();
             self.settings_win.show(ctx, &self.state, self.monitor);
+        if self.settings_win.open {
+            // Settings sets its own colors, and all windows share them.
+            self.last_applied_palette = None;
+        }
             ctx.request_repaint_after(Duration::from_millis(300));
             return;
         }
@@ -932,11 +1068,11 @@ impl eframe::App for SkarApp {
             #[cfg(not(target_os = "windows"))]
             {
                 self.passthrough = passthrough;
-                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
+                // On X11 the window's input shape already covers this.
+                if self.wayland {
+                    ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
+                }
             }
-        }
-        if passthrough {
-            top_offset = 0.0;
         }
 
         let ear_pad = if shape == HudShape::Notch { 14.0 } else { 8.0 };
@@ -950,11 +1086,9 @@ impl eframe::App for SkarApp {
             #[cfg(not(target_os = "windows"))]
             platform::configure_hud_window(WINDOW_TITLE, current_theme, shape, false);
         }
-        // Keep the Windows GL surface at one size through both directions of the morph.
-        #[cfg(target_os = "windows")]
-        let (win_w, win_h) = (WINDOW_CANVAS_SIZE.x, WINDOW_CANVAS_SIZE.y);
-        #[cfg(not(target_os = "windows"))]
-        let (win_w, win_h) = {
+        let (win_w, win_h) = if !self.wayland {
+            (WINDOW_CANVAS_SIZE.x, WINDOW_CANVAS_SIZE.y)
+        } else {
             let settled = if fully_collapsed {
                 now.duration_since(*self.collapse_settled_at.get_or_insert(now))
                     >= Duration::from_millis(160)
@@ -966,71 +1100,47 @@ impl eframe::App for SkarApp {
                 is_animating = true;
             }
             if settled {
-                ((target_compact_w + ear_pad * 2.0).round(), (compact_h + osd_window_h + 10.0).round())
+                (
+                    if mode == access::Mode::Strip {
+                        target_size.x.max(bar_length) + ear_pad * 2.0
+                    } else {
+                        target_size.x + ear_pad * 2.0
+                    }
+                    .round(),
+                    (compact_h + osd_drop + gap + 10.0).round(),
+                )
             } else {
-                ((expanded_w + ear_pad * 2.0 + 12.0).round(), (max_expanded_h + 18.0).round())
+                (
+                    (expanded_w + ear_pad * 2.0 + 12.0).round(),
+                    (max_expanded_h + gap + 18.0).round(),
+                )
             }
         };
 
         let ppp = ctx.pixels_per_point().max(0.5);
-        let phys_w = (win_w * ppp).round() as i32;
-        #[cfg(target_os = "windows")]
-        let phys_h = (win_h * ppp).round() as i32;
-        let phys_x = self.monitor.x + (self.monitor.width - phys_w) / 2;
-        let phys_y = self.monitor.y + (top_offset * ppp).round() as i32;
+        let phys_size = ((win_w * ppp).round() as i32, (win_h * ppp).round() as i32);
+        let (phys_x, phys_y) = placement::window_origin(self.area.1, placement, phys_size);
         let new_rect = (phys_x as f32, phys_y as f32, win_w, win_h, ppp);
         let resized = self.last_window_rect != Some(new_rect);
         if resized {
+            #[cfg(not(target_os = "windows"))]
+            if self.last_window_rect.is_none_or(|last| (last.2, last.3) != (win_w, win_h)) {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(win_w, win_h)));
+            }
             self.last_window_rect = Some(new_rect);
         }
-        #[cfg(not(target_os = "windows"))]
-        if resized {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(win_w, win_h)));
-            #[cfg(not(target_os = "linux"))]
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(
-                phys_x as f32 / ppp, phys_y as f32 / ppp,
-            )));
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let drifted = audit_position
-                && platform::windows::get_window_client_origin(WINDOW_TITLE)
-                    .is_some_and(|(x, y)| (phys_x - x).abs() > 2 || (phys_y - y).abs() > 2);
-            if resized || drifted {
-                platform::set_window_bounds_atomic(
-                    WINDOW_TITLE, phys_x, phys_y, phys_w as u32, phys_h as u32,
-                );
-            }
-        }
-        // Keep X11 window-manager repositioning in physical coordinates too.
-        #[cfg(target_os = "linux")]
-        {
-            let actual_w = ctx.screen_rect().width().max(1.0);
-            let actual_phys_w = (actual_w * ppp).round() as i32;
-            let centered_x = self.monitor.x + (self.monitor.width - actual_phys_w) / 2;
-            if (actual_w - win_w).abs() < 2.0 && self.startup_frames >= 2 {
-                let target_changed = self.last_linux_pos != Some((centered_x, phys_y));
-                let periodic_audit =
-                    now.duration_since(self.last_center_check_at) >= Duration::from_millis(400);
-                if target_changed {
-                    self.last_linux_pos = Some((centered_x, phys_y));
-                    self.last_center_check_at = now;
-                    platform::set_window_bounds_atomic(WINDOW_TITLE, centered_x, phys_y, 0, 0);
-                } else if periodic_audit {
-                    self.last_center_check_at = now;
-                    if let Some((cur_x, cur_y)) = platform::get_window_outer_pos(WINDOW_TITLE) {
-                        if (cur_x - centered_x).abs() > 2 || (cur_y - phys_y).abs() > 2 {
-                            platform::set_window_bounds_atomic(
-                                WINDOW_TITLE,
-                                centered_x,
-                                phys_y,
-                                0,
-                                0,
-                            );
-                        }
-                    }
-                }
-            }
+        let drifted = audit_position
+            && !self.wayland
+            && platform::get_window_outer_pos(WINDOW_TITLE)
+                .is_some_and(|(x, y)| (phys_x - x).abs() > 2 || (phys_y - y).abs() > 2);
+        if drifted || (resized && !self.wayland) {
+            platform::set_window_bounds_atomic(
+                WINDOW_TITLE,
+                phys_x,
+                phys_y,
+                phys_size.0 as u32,
+                phys_size.1 as u32,
+            );
         }
         if let Some((theme, shp, fs_overlay)) = configure_args {
             #[cfg(not(target_os = "linux"))]
@@ -1044,9 +1154,9 @@ impl eframe::App for SkarApp {
 
         // Spring-driven morph dimensions (allows subtle Apple/NotchPixel overshoot + per-tab height!)
         let eased = self.spring_pos.clamp(0.0, 1.035);
-        let cur_w = self.compact_w_pos + (expanded_w - self.compact_w_pos) * eased;
-        let compact_h = compact_h + osd_drop;
-        let cur_h = compact_h + (self.panel_h_pos - compact_h) * eased;
+        let collapsed_size = self.compact_size + Vec2::new(0.0, osd_drop);
+        let open_size = Vec2::new(expanded_w, self.panel_h_pos);
+        let shell_size = collapsed_size + (open_size - collapsed_size) * eased;
 
         let amb_c1 = Color32::from_rgb(
             self.ambient_primary[0].clamp(0.0, 255.0) as u8,
@@ -1066,7 +1176,8 @@ impl eframe::App for SkarApp {
         let blur_strength = self.ambient_strength;
 
         // Render HUD UI centered inside the transparent canvas
-        let time_secs = ctx.input(|i| i.time);
+        let edges = placement::Edges::of(placement, shape);
+        let mut mirror_look = None;
         let state_arc = self.state.clone();
         if let Ok(mut st) = state_arc.lock() {
             let pal = ThemePalette::from_config(
@@ -1084,86 +1195,76 @@ impl eframe::App for SkarApp {
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
                 .show(ctx, |ui| {
                     let avail = ui.available_rect_before_wrap();
-                    if passthrough {
-                        self.last_shell_rect = None;
-                        #[cfg(target_os = "windows")]
-                        {
-                            let left = ((win_w - bar_width) * ppp * 0.5).round() as i32;
-                            let clip = if mode == access::Mode::Hidden {
-                                [0; 4]
-                            } else {
-                                [left, 0, phys_w - left, (access::HEIGHT * ppp).ceil() as i32]
-                            };
-                            if self.last_window_clip != Some(clip)
-                                && platform::windows::set_window_clip(WINDOW_TITLE, clip)
-                            {
+                    let shell_rect = placement::shell_rect(avail, placement, shell_size, gap);
+                    let strip_size = access::strip_size(placement, bar_length);
+                    let strip = placement::shell_rect(avail, placement, strip_size, 0.0);
+                    let strip_color = st.config.browser_bar_color
+                        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                        .unwrap_or(pal.accent);
+                    if !self.wayland {
+                        // Follow the painted shell throughout the spring, so the empty part of
+                        // the canvas never covers other windows. The clip applies before this
+                        // frame is shown, so it also keeps the last frame's shell whole.
+                        let shown = self.last_shell_rect.map_or(shell_rect, |r| r.union(shell_rect));
+                        if shown != shell_rect {
+                            // Tighten it again, even when nothing else needs a frame.
+                            ctx.request_repaint();
+                        }
+                        let clip = mirrors::window_clip(mode, shown, strip, ppp, phys_size);
+                        if self.last_window_clip != Some(clip) {
+                            if platform::set_window_clip(WINDOW_TITLE, clip.0, clip.1) {
                                 self.last_window_clip = Some(clip);
+                            } else {
+                                ctx.request_repaint_after(Duration::from_millis(50));
                             }
                         }
+                    }
+                    if !mirror_targets.is_empty() {
+                        mirror_look = Some(mirrors::Look {
+                            palette: pal,
+                            theme: st.config.theme,
+                            shape,
+                            placement,
+                            gap,
+                            size: collapsed_size,
+                            upright,
+                            strip,
+                            strip_color,
+                            album: self.album_tex.clone(),
+                            album_blur: album_blur_tex.clone().map(|tex| (tex, blur_strength)),
+                            always_on_top: always_on_top_pref,
+                        });
+                    }
+                    if passthrough {
+                        self.last_shell_rect = None;
                         if mode == access::Mode::Strip {
-                            let color = st.config.browser_bar_color
-                                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-                                .unwrap_or(pal.accent);
-                            access::paint_bar(
-                                ui.painter(),
-                                Pos2::new(avail.center().x, avail.top() + access::HEIGHT * 0.5),
-                                bar_width,
-                                color,
-                            );
+                            access::paint_strip(ui.painter(), strip, strip_color);
                         }
                         return;
                     }
-                    let top_inset = if shape == HudShape::Notch { 0.0 } else { 2.0 };
-                    let cx = avail.center().x;
-                    let shell_rect = Rect::from_min_max(
-                        Pos2::new(cx - cur_w * 0.5, avail.min.y + top_inset),
-                        Pos2::new(cx + cur_w * 0.5, avail.min.y + top_inset + cur_h),
-                    );
                     self.last_shell_rect = Some(shell_rect);
-
-                    #[cfg(target_os = "windows")]
-                    {
-                        // Keep the clip around the painted shell throughout the spring.
-                        // Clearing it on hover exposes the whole canvas before the next render.
-                        let bounds = shell_rect.expand2(Vec2::new(ear_pad + 2.0, 16.0));
-                        let clip = [
-                            (bounds.min.x * ppp).floor().max(0.0) as i32,
-                            (bounds.min.y * ppp).floor().max(0.0) as i32,
-                            (bounds.max.x * ppp).ceil().min(phys_w as f32) as i32,
-                            (bounds.max.y * ppp).ceil().min(phys_h as f32) as i32,
-                        ];
-                        if Some(clip) != self.last_window_clip
-                            && platform::windows::set_window_clip(WINDOW_TITLE, clip)
-                        {
-                            self.last_window_clip = Some(clip);
-                        }
-                    }
 
                     let glass_uv = if st.config.theme == ThemeKind::LiquidGlass {
                         // Keep the capture stationary through the HUD morph and
                         // sample it in the same physical coordinates as the window.
+                        let origin = cfg!(windows)
+                            .then(|| platform::get_window_outer_pos(WINDOW_TITLE))
+                            .flatten()
+                            .unwrap_or((phys_x, phys_y));
+                        let origin = Pos2::new(origin.0 as f32, origin.1 as f32);
+                        let on_screen = |rect: Rect| {
+                            Rect::from_min_max(
+                                origin + rect.min.to_vec2() * ppp,
+                                origin + rect.max.to_vec2() * ppp,
+                            )
+                        };
+                        let largest = Vec2::new(expanded_w, max_expanded_h);
                         let region = backdrop::CaptureRegion::around_hud(
                             self.monitor,
-                            phys_y,
-                            ((expanded_w + ear_pad * 2.0 + 12.0) * ppp).ceil() as u32,
-                            ((max_expanded_h + 8.0) * ppp).ceil() as u32,
-                            (18.0 * ppp).ceil() as i32,
+                            on_screen(placement::shell_rect(avail, placement, largest, gap)),
+                            (32.0 * ppp).ceil() as i32,
                         );
-                        let viewport_width = (avail.width() * ppp).round() as i32;
-                        let expected_origin = (
-                            self.monitor.x + (self.monitor.width - viewport_width) / 2,
-                            phys_y,
-                        );
-                        #[cfg(target_os = "windows")]
-                        let origin = platform::windows::get_window_client_origin(WINDOW_TITLE)
-                            .unwrap_or(expected_origin);
-                        #[cfg(not(target_os = "windows"))]
-                        let origin = expected_origin;
-                        let origin = Pos2::new(origin.0 as f32, origin.1 as f32);
-                        let shell_pixels = Rect::from_min_max(
-                            origin + shell_rect.min.to_vec2() * ppp,
-                            origin + shell_rect.max.to_vec2() * ppp,
-                        );
+                        let shell_pixels = on_screen(shell_rect);
                         let style = (st.config.glass_frost_pct, st.config.glass_opacity_pct);
                         region.and_then(|region| {
                             self.glass_backdrop.sample(
@@ -1179,6 +1280,7 @@ impl eframe::App for SkarApp {
                         ui.painter(),
                         shell_rect,
                         st.config.shape,
+                        edges,
                         st.config.theme,
                         eased,
                         album_blur_tex.as_ref().map(|t| (t, blur_strength)),
@@ -1190,18 +1292,17 @@ impl eframe::App for SkarApp {
                     // columns never reflow or jitter while the shell is growing.
                     let clip = shell_rect.shrink(1.0);
                     if eased < 0.38 {
-                        let compact_rect = shell_rect.shrink2(Vec2::new(9.0, 2.0));
                         let alpha = ((0.38 - eased) / 0.38).clamp(0.0, 1.0);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(compact_rect), |ui| {
-                            ui.set_clip_rect(clip);
+                        ui.scope(|ui| {
                             ui.set_opacity(alpha);
-                            let consumed = compact::draw_compact_bar(
+                            let consumed = mirrors::draw_collapsed(
                                 ui,
                                 &mut st,
                                 &self.state,
                                 &pal,
                                 self.album_tex.as_ref(),
-                                time_secs,
+                                shell_rect,
+                                upright,
                             );
                             if consumed {
                                 // Toast Dismiss / Snooze button consumed the click — don't expand!
@@ -1212,12 +1313,10 @@ impl eframe::App for SkarApp {
                         });
                     }
                     if eased > 0.22 {
+                        let open_rect = placement::shell_rect(avail, placement, open_size, gap);
                         let final_rect = Rect::from_min_max(
-                            Pos2::new(cx - expanded_w * 0.5 + 14.0, shell_rect.min.y + 10.0),
-                            Pos2::new(
-                                cx + expanded_w * 0.5 - 14.0,
-                                shell_rect.min.y + self.panel_h_pos - 14.0,
-                            ),
+                            open_rect.min + Vec2::new(14.0, 10.0),
+                            open_rect.max - Vec2::splat(14.0),
                         );
                         let alpha = ((eased - 0.22) / 0.78).clamp(0.0, 1.0);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(final_rect), |ui| {
@@ -1275,6 +1374,17 @@ impl eframe::App for SkarApp {
                 });
         }
 
+        if let Some(pal) = self.last_applied_palette.as_ref().filter(|_| self.expanded) {
+            widgets::paint_focus_ring(ctx, pal.accent);
+        }
+
+        match mirror_look {
+            Some(look) => self.mirrors.show(ctx, &self.state, &look, &mirror_targets),
+            // A passing lock failure keeps the bars; leaving the mode closes them.
+            None if mirror_targets.is_empty() => self.mirrors.clear(),
+            None => {}
+        }
+
         // Render the dedicated native Settings window when open
         self.settings_win.show(ctx, &self.state, self.monitor);
 
@@ -1318,19 +1428,17 @@ impl SkarApp {
         let tab_count = st.config.enabled_tabs.enabled_count();
         let show_tab_icons = tab_count > 1;
         let tab_spacing = 1.0;
-        let tab_width = ((ui.available_width() - 150.0) / (tab_count + 1) as f32
-            - tab_spacing)
-            .clamp(21.0, 26.0);
+        // The rest is for the temperature and the five buttons on the right.
+        let tab_width = ((ui.available_width() - 158.0) / tab_count.max(1) as f32 - tab_spacing)
+            .clamp(22.0, 26.0);
         let agent_attention = st
             .agents
             .iter()
-            .filter(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention)
-            .count();
+            .any(|a| a.status == crate::services::agents::AgentStatus::NeedsAttention);
         let agent_running = st
             .agents
             .iter()
-            .filter(|a| a.status == crate::services::agents::AgentStatus::Running)
-            .count();
+            .any(|a| a.status == crate::services::agents::AgentStatus::Running);
         let mut confirm = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tab_spacing;
@@ -1352,17 +1460,14 @@ impl SkarApp {
                     }
                     let active = self.active_tab == tab;
                     let badge = match tab {
-                        HudTab::Notifications => st.unread_notifications,
-                        HudTab::Agents => {
-                            if agent_attention > 0 {
-                                agent_attention
-                            } else {
-                                agent_running
-                            }
-                        }
-                        _ => 0,
+                        HudTab::Notifications if st.unread_notifications > 0 => Some(pal.danger),
+                        // Waiting for you, or just working.
+                        HudTab::Agents if agent_attention => Some(pal.warning),
+                        HudTab::Agents if agent_running => Some(pal.accent),
+                        _ => None,
                     };
-                    if widgets::icon_tab(ui, icon, active, badge, tab.label(), pal, tab_width)
+                    let tooltip = tab.label();
+                    if widgets::icon_tab(ui, icon, active, badge, &tooltip, pal, tab_width)
                         .clicked() && !active
                     {
                         self.active_tab = tab;
@@ -1371,32 +1476,21 @@ impl SkarApp {
                 }
             }
 
-            if widgets::icon_tab(
-                ui,
-                icons::Icon::ScanSearch,
-                false,
-                0,
-                "Search screen",
-                pal,
-                tab_width,
-            )
-            .clicked()
-            {
-                match self.search_screen.start(ui.ctx()) {
-                    Ok(()) => confirm = true,
-                    Err(error) => st.set_status(error),
-                }
-            }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 if widgets::icon_btn(
                     ui,
-                    icons::Icon::ChevronUp,
+                    // Points to the edge it folds into.
+                    match self.area.2 {
+                        HudPlacement::Left => icons::Icon::ChevronLeft,
+                        HudPlacement::Right => icons::Icon::ChevronRight,
+                        p if p.align().1 > 0.5 => icons::Icon::ChevronDown,
+                        _ => icons::Icon::ChevronUp,
+                    },
                     22.0,
                     pal.surface,
                     pal.text_secondary,
-                    "Collapse",
+                    &t!("hud.collapse"),
                 )
                 .clicked()
                 {
@@ -1427,11 +1521,11 @@ impl SkarApp {
                     22.0,
                     set_bg,
                     set_fg,
-                    "Settings",
+                    &t!("hud.settings"),
                 )
                 .clicked()
                 {
-                    self.settings_win.open = !self.settings_win.open;
+                    self.settings_win.toggle(&mut st.config);
                     confirm = true;
                 }
 
@@ -1449,13 +1543,18 @@ impl SkarApp {
                 } else {
                     pal.text_secondary
                 };
+                let pin_tooltip = if st.config.pin_open {
+                    t!("hud.unpin")
+                } else {
+                    t!("hud.pin")
+                };
                 if widgets::icon_btn(
                     ui,
                     icons::Icon::Pin,
                     22.0,
                     pin_bg,
                     pin_fg,
-                    if st.config.pin_open { "Unpin" } else { "Pin Open" },
+                    &pin_tooltip,
                 )
                 .clicked()
                 {
@@ -1464,6 +1563,10 @@ impl SkarApp {
                     confirm = true;
                 }
 
+                let mut mic_tip = t!("hud.toggle_mic_mute").into_owned();
+                if !st.config.mic_shortcut.is_off() && !st.mic_shortcut_busy {
+                    mic_tip = format!("{mic_tip} ({})", st.config.mic_shortcut.label());
+                }
                 let (mic_icon, mic_col) = if st.mic_call.mic_muted {
                     (icons::Icon::MicOff, pal.danger)
                 } else {
@@ -1475,7 +1578,7 @@ impl SkarApp {
                     22.0,
                     Color32::from_rgba_unmultiplied(mic_col.r(), mic_col.g(), mic_col.b(), 30),
                     mic_col,
-                    "Toggle Mic Mute (Ctrl+Alt+M)",
+                    &mic_tip,
                 )
                 .clicked()
                 {
@@ -1491,6 +1594,22 @@ impl SkarApp {
                             false,
                             false,
                         ),
+                    }
+                }
+
+                if widgets::icon_btn(
+                    ui,
+                    icons::Icon::ScanSearch,
+                    22.0,
+                    pal.surface,
+                    pal.text_secondary,
+                    &t!("hud.search_screen"),
+                )
+                .clicked()
+                {
+                    match self.search_screen.start(ui.ctx()) {
+                        Ok(()) => confirm = true,
+                        Err(error) => st.set_status(error),
                     }
                 }
 
@@ -1532,19 +1651,19 @@ impl SkarApp {
             ui.add_space(34.0);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    egui::RichText::new("All tabs are hidden")
+                    egui::RichText::new(&*t!("hud.all_tabs_hidden"))
                         .size(12.5)
                         .strong()
                         .color(pal.text_primary),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Re-enable tabs anytime in Settings → Tabs")
+                    egui::RichText::new(&*t!("hud.no_tabs_hint"))
                         .size(10.5)
                         .color(pal.text_secondary),
                 );
                 ui.add_space(8.0);
-                if widgets::pill_button(ui, "Open Settings", pal.surface_hover, pal.text_primary, pal)
+                if widgets::pill_button(ui, &t!("hud.open_settings"), pal.surface_hover, pal.text_primary, pal)
                     .clicked()
                 {
                     self.settings_win.open = true;

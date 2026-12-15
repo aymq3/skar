@@ -1,17 +1,50 @@
 use crate::config::AppLauncherItem;
-use crate::hud::icons::Icon;
+use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::widgets;
 use crate::platform::{self, SystemAction};
 use crate::state::SharedState;
 use crate::theme::ThemePalette;
 use chrono::Local;
-use egui::{Color32, RichText, ScrollArea, Ui, Vec2};
+use egui::{Color32, RichText, ScrollArea, Sense, Ui, Vec2};
 
 #[derive(Default)]
 pub struct LauncherUiState {
     pub new_name: String,
     pub new_cmd: String,
-    pub new_icon: String,
+}
+
+/// The icon for an app, from what it's called and what it runs. Older entries also have a
+/// short tag, such as `WEB`.
+fn app_icon(item: &AppLauncherItem) -> Icon {
+    match item.icon.as_str() {
+        ">_" => return Icon::Terminal,
+        "DIR" => return Icon::Folder,
+        "WEB" => return Icon::Globe,
+        "+/-" => return Icon::Calculator,
+        "TXT" => return Icon::FileText,
+        "SYS" => return Icon::Settings,
+        _ => {}
+    }
+    const KINDS: &[(Icon, &[&str])] = &[
+        (Icon::Terminal, &["terminal", "console", "konsole", "kitty", "alacritty", "ghostty", "wezterm", "powershell"]),
+        (Icon::Globe, &["browser", "firefox", "chrome", "chromium", "brave", "msedge", "opera", "vivaldi", "zen"]),
+        (Icon::Folder, &["files", "explorer", "nautilus", "thunar", "dolphin", "nemo", "pcmanfm"]),
+        (Icon::Code, &["code", "codium", "cursor", "zed", "idea", "pycharm", "nvim", "vim", "emacs", "sublime"]),
+        (Icon::Music, &["music", "spotify", "rhythmbox", "audacious", "tidal"]),
+        (Icon::Message, &["discord", "slack", "telegram", "signal", "whatsapp", "teams", "element"]),
+        (Icon::Gamepad, &["steam", "lutris", "heroic", "minecraft", "game", "games"]),
+        (Icon::Video, &["vlc", "mpv", "obs", "video", "videos"]),
+        (Icon::Calculator, &["calc", "calculator"]),
+        (Icon::FileText, &["notes", "notepad", "gedit", "mousepad", "kate", "obsidian", "writer"]),
+        (Icon::Settings, &["settings", "htop", "btop", "taskmgr"]),
+    ];
+    let text = format!("{} {}", item.name, item.command).to_lowercase();
+    // Whole words, so "Unicode Viewer" isn't an editor.
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    KINDS
+        .iter()
+        .find(|(_, names)| names.iter().any(|name| words.contains(name)))
+        .map_or(Icon::AppWindow, |(icon, _)| *icon)
 }
 
 pub fn draw_launcher_tab(
@@ -62,12 +95,14 @@ pub fn draw_launcher_tab(
                         widgets::glass_card(ui, pal, 6.0, |ui| {
                             ui.set_width((col_w - 12.0).max(70.0));
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&item.icon)
-                                        .size(10.0)
-                                        .monospace()
-                                        .strong()
-                                        .color(pal.accent),
+                                let (at, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                paint_icon(
+                                    ui.painter(),
+                                    app_icon(item),
+                                    at.center(),
+                                    12.5,
+                                    pal.accent,
                                 );
                                 if ui
                                     .add(
@@ -129,10 +164,9 @@ pub fn draw_launcher_tab(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            widgets::sleek_input(ui, &mut ui_state.new_icon, "Tag", 42.0, pal);
             widgets::sleek_input(ui, &mut ui_state.new_name, "Name", 94.0, pal);
             let cmd_resp =
-                widgets::sleek_input(ui, &mut ui_state.new_cmd, "Command (code, spotify)", 206.0, pal);
+                widgets::sleek_input(ui, &mut ui_state.new_cmd, "Command (code, spotify)", 274.0, pal);
             let add_clicked =
                 widgets::icon_btn(ui, Icon::Plus, 22.0, pal.accent_soft, pal.accent, "Add app")
                     .clicked();
@@ -142,23 +176,40 @@ pub fn draw_launcher_tab(
                 && !ui_state.new_name.trim().is_empty()
                 && !ui_state.new_cmd.trim().is_empty()
             {
-                let icon = if ui_state.new_icon.trim().is_empty() {
-                    "APP".into()
-                } else {
-                    ui_state.new_icon.trim().chars().take(4).collect()
-                };
                 st.config.launchers.push(AppLauncherItem {
                     id: format!("app-{}", Local::now().timestamp_millis()),
                     name: ui_state.new_name.trim().to_string(),
-                    icon,
+                    icon: String::new(),
                     command: ui_state.new_cmd.trim().to_string(),
                     args: Vec::new(),
                 });
-                ui_state.new_icon.clear();
                 ui_state.new_name.clear();
                 ui_state.new_cmd.clear();
                 st.config.save();
             }
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_get_an_icon_that_fits() {
+        let icon = |name: &str, command: &str, tag: &str| {
+            app_icon(&AppLauncherItem {
+                id: String::new(),
+                name: name.into(),
+                icon: tag.into(),
+                command: command.into(),
+                args: Vec::new(),
+            })
+        };
+        assert_eq!(icon("Browser", "xdg-open", "WEB"), Icon::Globe);
+        assert_eq!(icon("Editor", "/usr/bin/code", ""), Icon::Code);
+        assert_eq!(icon("Songs", "spotify", "MUS"), Icon::Music);
+        assert_eq!(icon("Calc", "gnome-calculator", ""), Icon::Calculator);
+        assert_eq!(icon("Unicode Viewer", "gucharmap", ""), Icon::AppWindow);
+    }
 }

@@ -168,7 +168,8 @@ pub fn segmented_control<T: Copy + PartialEq>(
     let track_bg = if pal.is_light {
         Color32::from_rgba_unmultiplied(0, 0, 0, 12)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        // Premultiplied: the unmultiplied conversion turns a faint white into mid grey.
+        Color32::from_rgba_premultiplied(18, 18, 18, 18)
     };
     ui.painter()
         .rect_filled(track_rect, CornerRadius::same(9), track_bg);
@@ -224,12 +225,53 @@ pub fn segmented_control<T: Copy + PartialEq>(
     changed
 }
 
+/// The smallest area a button can be clicked in.
+pub const MIN_HIT: f32 = 24.0;
+
+/// Space for a button of `size`. Small ones can be clicked a little outside what's drawn.
+pub fn hit_area(ui: &mut Ui, size: Vec2) -> (Rect, Response) {
+    let (rect, space) = ui.allocate_exact_size(size, Sense::hover());
+    let around = (Vec2::splat(MIN_HIT) - size).max(Vec2::ZERO) * 0.5;
+    let mut resp = ui.interact(rect.expand2(around), space.id.with("hit"), Sense::click());
+    resp.rect = rect;
+    (rect, resp)
+}
+
+/// Outlines the focused control while the keyboard is used to move around. Call it last in
+/// a window. Text fields show focus themselves.
+pub fn paint_focus_ring(ctx: &egui::Context, color: Color32) {
+    let by_keyboard = egui::Id::new(("focus_by_keyboard", ctx.viewport_id()));
+    let (tabbed, clicked) =
+        ctx.input(|i| (i.key_pressed(egui::Key::Tab), i.pointer.any_pressed()));
+    if tabbed || clicked {
+        ctx.data_mut(|d| d.insert_temp(by_keyboard, tabbed));
+    }
+    if !ctx.data(|d| d.get_temp(by_keyboard).unwrap_or(false)) {
+        return;
+    }
+    let Some(resp) = ctx
+        .memory(|m| m.focused())
+        .filter(|id| egui::TextEdit::load_state(ctx, *id).is_none())
+        .and_then(|id| ctx.read_response(id))
+    else {
+        return;
+    };
+    ctx.layer_painter(resp.layer_id)
+        .with_clip_rect(resp.interact_rect.expand(4.0))
+        .rect_stroke(
+            resp.rect.expand(1.0),
+            CornerRadius::same(7),
+            Stroke::new(2.0_f32, color),
+            egui::StrokeKind::Outside,
+        );
+}
+
 /// Icon-only HUD tab with filled active pill, smooth hover easing, and pressed feedback
 pub fn icon_tab(
     ui: &mut Ui,
     icon: Icon,
     active: bool,
-    badge: usize,
+    badge: Option<Color32>,
     tooltip: &str,
     pal: &ThemePalette,
     width: f32,
@@ -279,12 +321,8 @@ pub fn icon_tab(
     let base_fg = lerp_color(pal.text_secondary, pal.text_primary, hov_t.max(act_t));
     paint_icon(p, icon, rect.center(), 12.5 * press_scale, base_fg);
 
-    if badge > 0 {
-        p.circle_filled(
-            Pos2::new(rect.max.x - 4.5, rect.min.y + 4.5),
-            3.0,
-            pal.danger,
-        );
+    if let Some(color) = badge {
+        p.circle_filled(Pos2::new(rect.max.x - 4.5, rect.min.y + 4.5), 3.0, color);
     }
 
     resp.on_hover_text(tooltip)
@@ -314,7 +352,7 @@ pub fn icon_btn(
     fg: Color32,
     tooltip: &str,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let (rect, resp) = hit_area(ui, Vec2::splat(diameter));
     if !tooltip.is_empty() {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tooltip));
     }
@@ -363,7 +401,8 @@ pub fn pill_button(
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), text_color);
     let size = Vec2::new(galley.size().x + 16.0, 22.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = hit_area(ui, size);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
     let p = ui.painter();
 
     let hov_t = ui
@@ -396,35 +435,45 @@ pub fn sleek_input(
     width: f32,
     pal: &ThemePalette,
 ) -> Response {
-    let id = ui.next_auto_id();
+    // Its own id: the box below takes the next automatic one, and a widget that can't be
+    // focused clears the focus of its id.
+    let id = ui.next_auto_id().with("edit");
     let was_focused = ui.memory(|m| m.has_focus(id));
     let stroke_col = if was_focused {
         pal.accent
-    } else if pal.is_light {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 28)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+        pal.hairline()
     };
-    egui::Frame::new()
-        .fill(pal.input_bg)
-        .stroke(Stroke::new(1.0_f32, stroke_col))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .id(id)
-                    .hint_text(
-                        RichText::new(hint)
-                            .size(11.0)
-                            .color(pal.text_secondary.gamma_multiply(0.75)),
-                    )
-                    .font(FontId::proportional(11.5))
-                    .frame(false)
-                    .desired_width((width - 18.0).max(28.0)),
+    // A fixed height: a frame would fill the whole row in centred layouts.
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(46.0), 26.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        pal.input_bg,
+        Stroke::new(1.0_f32, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+    let field = rect.shrink2(Vec2::new(9.0, 3.0));
+    // A child, because `put` would move the row's cursor back inside the field.
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    inner.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .hint_text(
+                RichText::new(hint)
+                    .size(11.0)
+                    .color(pal.text_secondary.gamma_multiply(0.75)),
             )
-        })
-        .inner
+            .font(FontId::proportional(11.5))
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .vertical_align(egui::Align::Center)
+            .desired_width(field.width()),
+    )
 }
 
 /// Smooth sparkline with soft translucent area fill underneath
@@ -520,5 +569,44 @@ mod tests {
         assert_eq!(fmt_size(2048), "2 KB");
         assert_eq!(fmt_size(1_258_291), "1.2 MB");
         assert_eq!(fmt_size(3 << 30), "3.0 GB");
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn a_clicked_input_keeps_focus_and_takes_text() {
+        let ctx = egui::Context::default();
+        crate::install_modern_fonts(&ctx);
+        let config = crate::config::AppConfig::default();
+        let pal =
+            ThemePalette::from_config(config.theme, config.pastel_palette, &config.custom_theme);
+        let mut text = String::new();
+        let at = egui::pos2(30.0, 20.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+            vec![egui::Event::Text("ab".into())],
+            vec![egui::Event::Text("c".into())],
+        ];
+        for events in frames {
+            let input = egui::RawInput { events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    sleek_input(ui, &mut text, "Name", 120.0, &pal);
+                });
+            });
+        }
+        assert_eq!(text, "abc");
     }
 }

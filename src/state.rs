@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
 use crate::platform::{BatteryInfo, GpuTelemetry, MediaInfo, NotificationEntry, PlaybackStatus};
+use rust_i18n::t;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -37,19 +38,19 @@ impl HudTab {
         HudTab::Settings,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
-            HudTab::Media => "Media",
-            HudTab::Controls => "Controls",
-            HudTab::Shelf => "Shelf",
-            HudTab::Clipboard => "Clips",
-            HudTab::Widgets => "Widgets",
-            HudTab::Launcher => "Apps",
-            HudTab::Downloads => "Downloads",
-            HudTab::Recording => "Record",
-            HudTab::Agents => "Agents",
-            HudTab::Notifications => "Alerts",
-            HudTab::Settings => "Style",
+            HudTab::Media => t!("hud.tabs.media"),
+            HudTab::Controls => t!("hud.tabs.controls"),
+            HudTab::Shelf => t!("hud.tabs.shelf"),
+            HudTab::Clipboard => t!("hud.tabs.clipboard"),
+            HudTab::Widgets => t!("hud.tabs.widgets"),
+            HudTab::Launcher => t!("hud.tabs.launcher"),
+            HudTab::Downloads => t!("hud.tabs.downloads"),
+            HudTab::Recording => t!("hud.tabs.recording"),
+            HudTab::Agents => t!("hud.tabs.agents"),
+            HudTab::Notifications => t!("hud.tabs.notifications"),
+            HudTab::Settings => t!("hud.tabs.settings"),
         }
     }
 }
@@ -640,6 +641,7 @@ pub struct SharedState {
     pub command_shortcut_busy: bool,
     pub capture_requested: bool,
     pub capture_shortcut_busy: bool,
+    pub mic_shortcut_busy: bool,
     pub style_dirty: bool,
 }
 
@@ -690,6 +692,7 @@ impl SharedState {
             command_shortcut_busy: false,
             capture_requested: false,
             capture_shortcut_busy: false,
+            mic_shortcut_busy: false,
             style_dirty: false,
         }
     }
@@ -1092,7 +1095,8 @@ mod tests {
 
     #[test]
     fn config_roundtrip_and_all_themes_valid() {
-        use crate::config::{HudShape, PastelPalette, ThemeKind};
+        use crate::config::{HudPlacement, HudShape, PastelPalette, ThemeKind};
+        use crate::hud::placement::Edges;
         use crate::theme::ThemePalette;
 
         let cfg = AppConfig::default();
@@ -1110,11 +1114,11 @@ mod tests {
                 assert_eq!(pal.is_light, t == ThemeKind::Pastel);
             }
         }
-        let notch_cr = ThemePalette::corner_radius_eased(HudShape::Notch, 0.0);
+        let notch_cr = ThemePalette::corner_radius_eased(Edges::of(HudPlacement::Top, HudShape::Notch), 0.0);
         assert_eq!(notch_cr.nw, 0);
         assert_eq!(notch_cr.ne, 0);
         assert!(notch_cr.sw > 0 && notch_cr.se > 0);
-        let island_cr = ThemePalette::corner_radius_eased(HudShape::FloatingIsland, 1.0);
+        let island_cr = ThemePalette::corner_radius_eased(Edges::default(), 1.0);
         assert!(island_cr.nw > 0 && island_cr.ne > 0 && island_cr.sw > 0 && island_cr.se > 0);
     }
 

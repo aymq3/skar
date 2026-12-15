@@ -100,7 +100,10 @@ impl SearchScreen {
         self.last_message = None;
         if self.session.is_none() {
             self.session = Some(Session {
-                displays: desktop::capture()?,
+                displays: desktop::capture().map_err(|error| {
+                    crate::services::log::error(format!("capture: {error}"));
+                    error
+                })?,
                 display: 0,
                 preview: None,
                 drag: None,

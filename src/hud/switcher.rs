@@ -111,6 +111,7 @@ fn linux_input() {
         .flat_map(|m| [m, m | ModMask::LOCK, m | ModMask::M2, m | ModMask::LOCK | ModMask::M2])
         .collect();
     let mut grabbed = false;
+    let mut logged_grab_failure = false;
     // During a gesture, grab only the navigation keys (with Alt held). Never grab the
     // whole keyboard: the Alt release must reach the window manager and apps, or xfwm4
     // keeps treating Alt as held and ignores the activation that follows.
@@ -168,11 +169,16 @@ fn linux_input() {
                 BUSY.store(!ok, Ordering::Release);
                 grabbed = ok;
                 if !ok {
+                    if !logged_grab_failure {
+                        crate::services::log::error("shortcuts: Alt+Tab registration failed");
+                        logged_grab_failure = true;
+                    }
                     // Retry later in case the user frees the shortcut.
                     let _ = conn.flush();
                     std::thread::sleep(Duration::from_secs(3));
                     continue;
                 }
+                logged_grab_failure = false;
             } else {
                 for m in &combos {
                     let _ = conn.ungrab_key(tab, root, *m);

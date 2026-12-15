@@ -345,17 +345,6 @@ pub fn toggle_dark_mode(st: &mut SharedState, state: &AppStateHandle) {
     });
 }
 
-pub fn toggle_mic_mute(state: &AppStateHandle) {
-    let state = state.clone();
-    run_in_background(move || {
-        if let Some(muted) = platform::toggle_mic_mute() {
-            if let Ok(mut st) = state.lock() {
-                st.mic_call.mic_muted = muted;
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

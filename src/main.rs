@@ -3,6 +3,7 @@
 mod config;
 mod commands;
 mod hud;
+mod i18n;
 mod platform;
 mod services;
 mod state;
@@ -11,38 +12,28 @@ mod theme;
 use crate::config::AppConfig;
 use crate::hud::{SkarApp, WINDOW_TITLE};
 use crate::state::SharedState;
-use egui::{Pos2, ViewportBuilder, WindowLevel};
+use egui::{ViewportBuilder, WindowLevel};
 use std::sync::{Arc, Mutex};
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() -> eframe::Result<()> {
     if services::agents::hooks::run_from_args() {
         return Ok(());
     }
+    i18n::init();
     let config = AppConfig::load();
     if std::env::args().nth(1).as_deref() == Some("dmenu") {
         return commands::menu::run(config);
     }
-    #[cfg(target_os = "windows")]
-    let initial_size = crate::hud::WINDOW_CANVAS_SIZE;
-    #[cfg(not(target_os = "windows"))]
-    let initial_size = egui::Vec2::new(232.0, 44.0);
-    // eframe creates the Windows HWND hidden. Start on the primary display so
-    // its DPI is known when the first update positions the measured window.
-    #[cfg(target_os = "windows")]
-    let init_position = Pos2::ZERO;
-    #[cfg(not(target_os = "windows"))]
-    let init_position = {
-        let monitor = platform::pick_monitor(
-            &config.display_mode,
-            &platform::list_monitors(),
-            platform::get_cursor_pos(),
-        );
-        let x = monitor.x as f32 + (monitor.width as f32 - initial_size.x) * 0.5;
-        let y = monitor.y as f32 + match config.shape {
-            crate::config::HudShape::Notch => 0.0,
-            crate::config::HudShape::FloatingIsland => config.top_offset_px,
-        };
-        Pos2::new(x, y)
+    services::log::init();
+    // eframe creates the Windows HWND hidden. Start on the primary display there so its DPI
+    // is known when the first update positions the window.
+    let (initial_size, init_position) = hud::initial_window(&config);
+    let init_position = if cfg!(windows) {
+        egui::Pos2::ZERO
+    } else {
+        init_position
     };
 
     let state = Arc::new(Mutex::new(SharedState::new(config)));
@@ -121,11 +112,24 @@ pub(crate) fn install_modern_fonts(ctx: &egui::Context) {
         ))),
     );
 
-    fonts
+    // Outline emoji: egui can't draw the colour bitmaps most systems ship.
+    fonts.font_data.insert(
+        "noto_emoji".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/NotoEmoji.ttf"
+        ))),
+    );
+
+    let text = fonts
         .families
         .entry(egui::FontFamily::Proportional)
-        .or_default()
-        .insert(0, "inter_regular".to_owned());
+        .or_default();
+    text.insert(0, "inter_regular".to_owned());
+    text.push("noto_emoji".to_owned());
+    fonts.families.insert(
+        egui::FontFamily::Name("emoji".into()),
+        vec!["noto_emoji".to_owned(), "inter_regular".to_owned()],
+    );
 
     fonts.families.insert(
         egui::FontFamily::Name("medium".into()),

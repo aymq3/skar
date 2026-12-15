@@ -17,9 +17,9 @@ use x11rb::connection::Connection;
 use x11rb::protocol::composite::ConnectionExt as CompositeExt;
 use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as XprotoExt,
-    EventMask, GrabMode, MapState, ModMask, PropMode, StackMode, Window, WindowClass,
-    CLIENT_MESSAGE_EVENT,
+    AtomEnum, ClientMessageData, ClientMessageEvent, ClipOrdering, ConfigureWindowAux,
+    ConnectionExt as XprotoExt, EventMask, MapState, PropMode, Rectangle,
+    StackMode, Window, WindowClass, CLIENT_MESSAGE_EVENT,
 };
 use x11rb::wrapper::ConnectionExt as WrapperExt;
 
@@ -35,51 +35,28 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
     let result = with_x11(|conn, screen_num| {
         let screen = &conn.setup().roots[screen_num];
         let root = screen.root;
-        let primary_output = conn
-            .randr_get_output_primary(root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.output)
-            .unwrap_or(0);
-
         let mut monitors = Vec::new();
-        if let Ok(res_cookie) = conn.randr_get_screen_resources_current(root) {
-            if let Ok(res) = res_cookie.reply() {
-                for &output in &res.outputs {
-                    let Ok(out_cookie) =
-                        conn.randr_get_output_info(output, res.config_timestamp)
-                    else {
-                        continue;
-                    };
-                    let Ok(out) = out_cookie.reply() else {
-                        continue;
-                    };
-                    if out.crtc == 0 {
-                        continue;
-                    }
-                    let Ok(crtc_cookie) =
-                        conn.randr_get_crtc_info(out.crtc, res.config_timestamp)
-                    else {
-                        continue;
-                    };
-                    let Ok(crtc) = crtc_cookie.reply() else {
-                        continue;
-                    };
-                    if crtc.width == 0 || crtc.height == 0 {
-                        continue;
-                    }
-                    let name = String::from_utf8_lossy(&out.name).into_owned();
-                    monitors.push(MonitorInfo {
-                        name,
-                        geometry: MonitorGeometry {
-                            x: crtc.x as i32,
-                            y: crtc.y as i32,
-                            width: crtc.width as i32,
-                            height: crtc.height as i32,
-                        },
-                        primary: output == primary_output,
-                    });
+        if let Some(reply) = conn.randr_get_monitors(root, true).ok().and_then(|c| c.reply().ok()) {
+            for monitor in reply.monitors {
+                if monitor.width == 0 || monitor.height == 0 {
+                    continue;
                 }
+                let name = conn
+                    .get_atom_name(monitor.name)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+                    .unwrap_or_default();
+                monitors.push(MonitorInfo {
+                    name,
+                    geometry: MonitorGeometry {
+                        x: monitor.x as i32,
+                        y: monitor.y as i32,
+                        width: monitor.width as i32,
+                        height: monitor.height as i32,
+                    },
+                    primary: monitor.primary,
+                });
             }
         }
         if monitors.is_empty() {
@@ -104,6 +81,86 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             primary: true,
         }]
     })
+}
+
+/// The part of `monitor` that panels and docks don't reserve.
+pub fn work_area(monitor: MonitorGeometry) -> MonitorGeometry {
+    with_x11(|conn, screen_num| {
+        let screen = &conn.setup().roots[screen_num];
+        let cardinals = |win, atom| -> Option<Vec<u32>> {
+            let reply = conn
+                .get_property(false, win, atom, AtomEnum::ANY, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()?;
+            let values = reply.value32()?.collect();
+            Some(values)
+        };
+        // The connection's own screen size is from when it opened, before any monitor change.
+        let desktop = conn.get_geometry(screen.root).ok()?.reply().ok()?;
+        let screen_size = (desktop.width.into(), desktop.height.into());
+        let strut_atom = intern(conn, "_NET_WM_STRUT_PARTIAL")?;
+        let struts = cardinals(screen.root, intern(conn, "_NET_CLIENT_LIST")?)?
+            .into_iter()
+            .filter_map(|win| cardinals(win, strut_atom)?.try_into().ok());
+        Some(struts.fold(monitor, |area, strut| clear_of_strut(area, monitor, strut, screen_size)))
+    })
+    .unwrap_or(monitor)
+}
+
+/// Cuts a `_NET_WM_STRUT_PARTIAL` reservation out of `area`.
+fn clear_of_strut(
+    area: MonitorGeometry,
+    monitor: MonitorGeometry,
+    strut: [u32; 12],
+    (screen_w, screen_h): (i32, i32),
+) -> MonitorGeometry {
+    let strut = strut.map(|v| v as i32);
+    let (mut left, mut top) = (area.x, area.y);
+    let (mut right, mut bottom) = (area.x + area.width, area.y + area.height);
+    // Struts count from the edge of the whole desktop, and cover only part of that edge.
+    let across = |from: i32, to: i32| from < monitor.x + monitor.width && to >= monitor.x;
+    let down = |from: i32, to: i32| from < monitor.y + monitor.height && to >= monitor.y;
+    if strut[0] > 0 && down(strut[4], strut[5]) && strut[0] < monitor.x + monitor.width {
+        left = left.max(strut[0]);
+    }
+    if strut[1] > 0 && down(strut[6], strut[7]) && screen_w - strut[1] > monitor.x {
+        right = right.min(screen_w - strut[1]);
+    }
+    if strut[2] > 0 && across(strut[8], strut[9]) && strut[2] < monitor.y + monitor.height {
+        top = top.max(strut[2]);
+    }
+    if strut[3] > 0 && across(strut[10], strut[11]) && screen_h - strut[3] > monitor.y {
+        bottom = bottom.min(screen_h - strut[3]);
+    }
+    MonitorGeometry {
+        x: left,
+        y: top,
+        width: (right - left).max(1),
+        height: (bottom - top).max(1),
+    }
+}
+
+/// Limits a window to `clip`, and its mouse input to `input`; both are
+/// `[left, top, right, bottom]` in window pixels. Everything outside is click-through.
+pub fn set_window_clip(title: &str, clip: [i32; 4], input: [i32; 4]) -> bool {
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+    with_x11(|conn, screen_num| {
+        let root = conn.setup().roots[screen_num].root;
+        let win = find_window_by_title(conn, root, title)?;
+        for (kind, [left, top, right, bottom]) in [(SK::BOUNDING, clip), (SK::INPUT, input)] {
+            let rect = Rectangle {
+                x: left as i16,
+                y: top as i16,
+                width: (right - left).max(0) as u16,
+                height: (bottom - top).max(0) as u16,
+            };
+            conn.shape_rectangles(SO::SET, kind, ClipOrdering::UNSORTED, win, 0, 0, &[rect])
+                .ok()?;
+        }
+        Some(())
+    })
+    .is_some()
 }
 
 pub fn get_primary_monitor() -> MonitorGeometry {
@@ -487,7 +544,7 @@ pub fn capture_desktop_backdrop(
 
     // Walk up from Skar's window to its direct child of `root` (handles xfwm4 reparenting).
     // Bail out if Skar isn't found yet so we NEVER self-capture!
-    let self_toplevel = find_window_by_title(conn, root, exclude_title).map(|mut w| {
+    let toplevel = |mut w| {
         for _ in 0..8 {
             let Ok(Ok(tree)) = conn.query_tree(w).map(|c| c.reply()) else {
                 break;
@@ -498,7 +555,12 @@ pub fn capture_desktop_backdrop(
             w = tree.parent;
         }
         w
-    })?;
+    };
+    let self_toplevel = find_window_by_title(conn, root, exclude_title).map(toplevel)?;
+    // The bars on other monitors aren't necessarily above this window.
+    let other_bars: Vec<Window> = crate::hud::bar_titles()
+        .filter_map(|title| find_window_by_title(conn, root, &title).map(toplevel))
+        .collect();
 
     let Ok(Ok(root_tree)) = conn.query_tree(root).map(|c| c.reply()) else {
         return Some((rw, rh, dst));
@@ -511,6 +573,9 @@ pub fn capture_desktop_backdrop(
         if child == self_toplevel {
             // Stacking order is bottom-to-top; stop before Skar!
             break;
+        }
+        if other_bars.contains(&child) {
+            continue;
         }
         let Ok(Ok(attr)) = conn.get_window_attributes(child).map(|c| c.reply()) else {
             continue;
@@ -624,90 +689,19 @@ fn blit_x11_image(
 }
 
 pub fn start_platform_services(event_tx: Sender<PlatformEvent>) {
-    // 1. Global Ctrl+Alt+M hotkey listener via X11 XGrabKey
-    let hotkey_tx = event_tx.clone();
-    thread::Builder::new()
-        .name("linux-hotkey".into())
-        .spawn(move || run_x11_hotkey_loop(hotkey_tx))
-        .ok();
-
-    // 2. Desktop notifications listener via dbus-monitor
+    // 1. Desktop notifications listener via dbus-monitor
     let notif_tx = event_tx.clone();
     thread::Builder::new()
         .name("linux-dbus-notif".into())
         .spawn(move || run_dbus_notification_monitor(notif_tx))
         .ok();
 
-    // 3. System Tray (StatusNotifierItem via ksni)
+    // 2. System Tray (StatusNotifierItem via ksni)
     let tray_tx = event_tx;
     thread::Builder::new()
         .name("linux-tray".into())
         .spawn(move || start_tray(tray_tx))
         .ok();
-}
-
-fn run_x11_hotkey_loop(tx: Sender<PlatformEvent>) {
-    let Ok((conn, screen_num)) = x11rb::connect(None) else {
-        return;
-    };
-    let root = conn.setup().roots[screen_num].root;
-    let setup = conn.setup();
-    let min_kc = setup.min_keycode;
-    let max_kc = setup.max_keycode;
-
-    let Ok(mapping_cookie) = conn.get_keyboard_mapping(min_kc, max_kc - min_kc + 1) else {
-        return;
-    };
-    let Ok(mapping) = mapping_cookie.reply() else {
-        return;
-    };
-
-    // Find keycode for 'm' (keysym 0x006d)
-    let per = mapping.keysyms_per_keycode as usize;
-    let mut m_keycode = None;
-    for kc in min_kc..=max_kc {
-        let base = (kc - min_kc) as usize * per;
-        if base < mapping.keysyms.len() {
-            let slice = &mapping.keysyms[base..(base + per).min(mapping.keysyms.len())];
-            if slice.contains(&0x006d) || slice.contains(&0x004d) {
-                m_keycode = Some(kc);
-                break;
-            }
-        }
-    }
-
-    let Some(keycode) = m_keycode else {
-        return;
-    };
-
-    let base_mod = ModMask::CONTROL | ModMask::M1;
-    let variants = [
-        base_mod,
-        base_mod | ModMask::LOCK,
-        base_mod | ModMask::M2,
-        base_mod | ModMask::LOCK | ModMask::M2,
-    ];
-    let mut grabbed = true;
-    for mods in variants {
-        grabbed &= conn
-            .grab_key(false, root, mods, keycode, GrabMode::ASYNC, GrabMode::ASYNC)
-            .ok()
-            .is_some_and(|c| c.check().is_ok());
-    }
-    let _ = conn.flush();
-    if !grabbed {
-        // The desktop or another app owns the combination (XFCE binds it to Find Cursor).
-        super::mic_shortcut_unavailable(&tx);
-        return;
-    }
-
-    while let Ok(event) = conn.wait_for_event() {
-        if let x11rb::protocol::Event::KeyPress(kp) = event {
-            if kp.detail == keycode {
-                let _ = tx.send(PlatformEvent::GlobalMicMuteTriggered);
-            }
-        }
-    }
 }
 
 fn run_dbus_notification_monitor(tx: Sender<PlatformEvent>) {
@@ -851,7 +845,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Toggle Mic Mute (Ctrl+Alt+M)".into(),
+                label: "Toggle Mic Mute".into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayToggleMicMute);
                 }),
@@ -1892,6 +1886,24 @@ pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn struts_only_shrink_the_monitor_they_are_on() {
+        let left = MonitorGeometry { x: 0, y: 0, width: 1920, height: 1080 };
+        let right = MonitorGeometry { x: 1920, y: 0, width: 1280, height: 1024 };
+        let screen = (3200, 1080);
+        // A 44 px panel at the bottom of the left monitor.
+        let panel = [0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0, 1919];
+        assert_eq!(clear_of_strut(left, left, panel, screen).height, 1036);
+        assert_eq!(clear_of_strut(right, right, panel, screen), right);
+        // A 30 px panel at the bottom of the shorter monitor reserves the gap below it too.
+        let panel = [0, 0, 0, 86, 0, 0, 0, 0, 0, 0, 1920, 3199];
+        assert_eq!(clear_of_strut(right, right, panel, screen).height, 994);
+        // A dock on the right edge.
+        let dock = [0, 60, 0, 0, 0, 0, 0, 1023, 0, 0, 0, 0];
+        assert_eq!(clear_of_strut(right, right, dock, screen).width, 1220);
+        assert_eq!(clear_of_strut(left, left, dock, screen), left);
+    }
 
     #[test]
     fn detects_real_microphones() {

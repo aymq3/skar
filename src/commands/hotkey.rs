@@ -19,6 +19,11 @@ const KEY_S: u32 = 0x53;
 #[cfg(not(windows))]
 const KEY_S: u32 = 0x73;
 
+#[cfg(windows)]
+const KEY_M: u32 = 0x4d;
+#[cfg(not(windows))]
+const KEY_M: u32 = 0x6d;
+
 /// `key` is an X11 keysym on Linux and a virtual-key code on Windows; 0 means Off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Hotkey {
@@ -54,6 +59,8 @@ impl<'de> Deserialize<'de> for Hotkey {
 
 impl Hotkey {
     pub const OFF: Self = Self { mods: 0, key: 0 };
+    /// Mutes the microphone unless another one is recorded.
+    pub const MIC: Self = Self { mods: CTRL | ALT, key: KEY_M };
 
     pub fn is_off(self) -> bool {
         self.key == 0
