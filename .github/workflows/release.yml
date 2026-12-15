@@ -58,7 +58,8 @@ jobs:
 
   build-linux:
     name: Build Linux (x86_64 AppImage, .deb, .tar.gz)
-    runs-on: ubuntu-latest
+    # An older system on purpose: the build only runs on its glibc version or newer.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
