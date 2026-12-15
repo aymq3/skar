@@ -132,11 +132,13 @@ pub(super) fn draw(
             st.config.save();
         }
         #[cfg(target_os = "linux")]
-        if st.config.alt_tab != Windows && crate::hud::switcher_shortcut_busy() {
+        if let Some(name) =
+            crate::hud::switcher_busy_shortcut().filter(|_| st.config.alt_tab != Windows)
+        {
             g.note(ui, |ui| {
                 ui.colored_label(
                     pal.theme_palette().warning,
-                    "Alt+Tab is used by your window manager. Remove its Alt+Tab shortcut in your desktop's keyboard settings and Skar takes over automatically.",
+                    format!("{name} is still used by your desktop. Remove it in your desktop's window manager keyboard settings and Skar takes over in a few seconds."),
                 );
             });
         }

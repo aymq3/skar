@@ -68,8 +68,8 @@ fn hud_area(monitor: MonitorGeometry, placement: HudPlacement) -> MonitorGeometr
 
 /// Whether another program owns Alt+Tab, so Skar's switcher cannot take it.
 #[cfg(target_os = "linux")]
-pub fn switcher_shortcut_busy() -> bool {
-    switcher::shortcut_busy()
+pub fn switcher_busy_shortcut() -> Option<&'static str> {
+    switcher::busy_shortcut()
 }
 
 pub struct SkarApp {

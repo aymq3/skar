@@ -69,11 +69,20 @@ fn alt_held() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-static BUSY: AtomicBool = AtomicBool::new(false);
-
+static FORWARD_BUSY: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "linux")]
-pub(super) fn shortcut_busy() -> bool {
-    BUSY.load(Ordering::Acquire)
+static BACK_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// The shortcut another program still owns, if any. Alt+Tab matters most.
+#[cfg(target_os = "linux")]
+pub(super) fn busy_shortcut() -> Option<&'static str> {
+    if FORWARD_BUSY.load(Ordering::Acquire) {
+        Some("Alt+Tab")
+    } else if BACK_BUSY.load(Ordering::Acquire) {
+        Some("Alt+Shift+Tab")
+    } else {
+        None
+    }
 }
 
 /// Linux input: grab Alt+Tab and Alt+Shift+Tab on the root window while enabled. Once a
@@ -106,12 +115,17 @@ fn linux_input() {
     let back = [code(LEFT), code(UP)];
     let forward = [code(RIGHT), code(DOWN)];
     let alts = [code(ALT_L), code(ALT_R)];
-    let combos: Vec<ModMask> = [ModMask::M1, ModMask::M1 | ModMask::SHIFT]
-        .into_iter()
-        .flat_map(|m| [m, m | ModMask::LOCK, m | ModMask::M2, m | ModMask::LOCK | ModMask::M2])
-        .collect();
-    let mut grabbed = false;
-    let mut logged_grab_failure = false;
+    let with_locks =
+        |m: ModMask| [m, m | ModMask::LOCK, m | ModMask::M2, m | ModMask::LOCK | ModMask::M2];
+    // Grabbed one by one: a desktop that keeps only Alt+Shift+Tab must not block Alt+Tab.
+    let directions = [
+        (with_locks(ModMask::M1), &FORWARD_BUSY, "Alt+Tab"),
+        (with_locks(ModMask::M1 | ModMask::SHIFT), &BACK_BUSY, "Alt+Shift+Tab"),
+    ];
+    let combos: Vec<ModMask> = directions.iter().flat_map(|d| d.0).collect();
+    let mut grabbed = [false; 2];
+    let mut logged = [false; 2];
+    let mut retry_at = Instant::now();
     // During a gesture, grab only the navigation keys (with Alt held). Never grab the
     // whole keyboard: the Alt release must reach the window manager and apps, or xfwm4
     // keeps treating Alt as held and ignores the activation that follows.
@@ -154,39 +168,37 @@ fn linux_input() {
             }
         }
         let want = ENABLED.load(Ordering::Acquire);
-        if want != grabbed {
-            if want {
-                let ok = combos.iter().all(|m| {
-                    conn.grab_key(false, root, *m, tab, GrabMode::ASYNC, GrabMode::ASYNC)
-                        .ok()
-                        .is_some_and(|c| c.check().is_ok())
-                });
+        // While a shortcut is taken, look again every few seconds in case it's freed.
+        if grabbed != [want; 2] && (!want || Instant::now() >= retry_at) {
+            for (i, (masks, busy, name)) in directions.iter().enumerate() {
+                if grabbed[i] == want {
+                    continue;
+                }
+                let ok = want
+                    && masks.iter().all(|m| {
+                        conn.grab_key(false, root, *m, tab, GrabMode::ASYNC, GrabMode::ASYNC)
+                            .ok()
+                            .is_some_and(|c| c.check().is_ok())
+                    });
                 if !ok {
-                    for m in &combos {
+                    for m in masks {
                         let _ = conn.ungrab_key(tab, root, *m);
                     }
                 }
-                BUSY.store(!ok, Ordering::Release);
-                grabbed = ok;
-                if !ok {
-                    if !logged_grab_failure {
-                        crate::services::log::error("shortcuts: Alt+Tab registration failed");
-                        logged_grab_failure = true;
-                    }
-                    // Retry later in case the user frees the shortcut.
-                    let _ = conn.flush();
-                    std::thread::sleep(Duration::from_secs(3));
-                    continue;
+                grabbed[i] = ok;
+                busy.store(want && !ok, Ordering::Release);
+                if want && !ok && !logged[i] {
+                    crate::services::log::error(format!("shortcuts: {name} registration failed"));
                 }
-                logged_grab_failure = false;
-            } else {
-                for m in &combos {
-                    let _ = conn.ungrab_key(tab, root, *m);
-                }
-                BUSY.store(false, Ordering::Release);
-                grabbed = false;
+                logged[i] = want && !ok;
             }
+            retry_at = Instant::now() + Duration::from_secs(3);
             let _ = conn.flush();
+        }
+        if !want {
+            for (_, busy, _) in &directions {
+                busy.store(false, Ordering::Release);
+            }
         }
         let event = match conn.poll_for_event() {
             Ok(Some(event)) => event,
