@@ -1,13 +1,39 @@
-use crate::hud::icons::Icon;
+use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::widgets;
 use crate::platform;
 use crate::services::wifi_share;
 use crate::state::{AppStateHandle, SharedState, ShelfFile};
-use crate::theme::ThemePalette;
+use crate::theme::{font_medium, ThemePalette};
 use chrono::Local;
-use egui::{Color32, CornerRadius, Pos2, Rect, RichText, ScrollArea, Stroke, Ui, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, ScrollArea, Stroke, StrokeKind, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const DROP_TARGET_HEIGHT: f32 = 130.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropTarget {
+    Shelf,
+    Phone,
+}
+
+pub fn pick_drop_target(shelf_rect: Rect, phone_rect: Rect, pointer: Option<Pos2>) -> DropTarget {
+    match pointer {
+        Some(pos) if phone_rect.contains(pos) && !shelf_rect.contains(pos) => DropTarget::Phone,
+        _ => DropTarget::Shelf,
+    }
+}
+
+/// Converts the OS cursor position (physical screen pixels) into window-local points.
+pub fn cursor_pos_in_window(ctx: &egui::Context) -> Option<Pos2> {
+    let (cx, cy) = platform::get_cursor_pos()?;
+    let inner_rect = ctx.input(|i| i.viewport().inner_rect)?;
+    let ppp = ctx.pixels_per_point().max(0.5);
+    Some(Pos2::new(
+        cx as f32 / ppp - inner_rect.min.x,
+        cy as f32 / ppp - inner_rect.min.y,
+    ))
+}
 
 static NEXT_SHELF_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -42,7 +68,11 @@ pub fn draw_shelf_tab(
     state_handle: &AppStateHandle,
     pal: &ThemePalette,
     is_dragging_files: bool,
-) {
+) -> Option<(Rect, Rect)> {
+    if is_dragging_files {
+        let pointer = cursor_pos_in_window(ui.ctx());
+        return Some(draw_drop_targets(ui, pal, pointer));
+    }
     ui.columns(2, |cols| {
         // Left: Compact Drag-and-Drop File Shelf
         cols[0].vertical(|ui| {
@@ -151,7 +181,7 @@ pub fn draw_shelf_tab(
                                                 .color(pal.text_primary),
                                         );
                                         ui.label(
-                                            RichText::new(fmt_size(file.size_bytes))
+                                            RichText::new(widgets::fmt_size(file.size_bytes))
                                                 .size(9.5)
                                                 .color(pal.text_secondary),
                                         );
@@ -292,6 +322,80 @@ pub fn draw_shelf_tab(
             });
         });
     });
+    None
+}
+
+fn draw_drop_targets(ui: &mut Ui, pal: &ThemePalette, pointer: Option<Pos2>) -> (Rect, Rect) {
+    let mut shelf_rect = Rect::NOTHING;
+    let mut phone_rect = Rect::NOTHING;
+    ui.columns(2, |cols| {
+        shelf_rect = cols[0]
+            .allocate_exact_size(
+                Vec2::new(cols[0].available_width(), DROP_TARGET_HEIGHT),
+                egui::Sense::hover(),
+            )
+            .0;
+        phone_rect = cols[1]
+            .allocate_exact_size(
+                Vec2::new(cols[1].available_width(), DROP_TARGET_HEIGHT),
+                egui::Sense::hover(),
+            )
+            .0;
+    });
+
+    let hovered = pointer.and_then(|pos| {
+        if phone_rect.contains(pos) && !shelf_rect.contains(pos) {
+            Some(DropTarget::Phone)
+        } else if shelf_rect.contains(pos) {
+            Some(DropTarget::Shelf)
+        } else {
+            None
+        }
+    });
+
+    for (rect, icon, label, is_hovered) in [
+        (
+            shelf_rect,
+            Icon::Folder,
+            "Keep in shelf",
+            hovered == Some(DropTarget::Shelf),
+        ),
+        (
+            phone_rect,
+            Icon::Smartphone,
+            "Send to phone",
+            hovered == Some(DropTarget::Phone),
+        ),
+    ] {
+        let (fill, stroke, icon_color) = if is_hovered {
+            (pal.accent_soft, Stroke::new(1.4_f32, pal.accent), pal.accent)
+        } else {
+            (pal.surface, Stroke::new(1.0_f32, pal.card_border), pal.text_secondary)
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(13), fill);
+        p.rect_stroke(rect, CornerRadius::same(13), stroke, StrokeKind::Inside);
+
+        let galley = p.layout_no_wrap(label.to_owned(), font_medium(11.5), pal.text_primary);
+        let icon_size = 22.0;
+        let gap = 8.0;
+        let total_h = icon_size + gap + galley.size().y;
+        let top_y = rect.center().y - total_h * 0.5;
+        paint_icon(
+            p,
+            icon,
+            Pos2::new(rect.center().x, top_y + icon_size * 0.5),
+            icon_size,
+            icon_color,
+        );
+        p.galley(
+            Pos2::new(rect.center().x - galley.size().x * 0.5, top_y + icon_size + gap),
+            galley,
+            pal.text_primary,
+        );
+    }
+
+    (shelf_rect, phone_rect)
 }
 
 fn draw_qr_code(ui: &mut Ui, width: usize, modules: &[bool], size_px: f32) {
@@ -340,16 +444,6 @@ fn ext_badge(name: &str, pal: &ThemePalette) -> (String, Color32, Color32) {
     }
 }
 
-fn fmt_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1}M", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.0}K", bytes as f64 / 1024.0)
-    } else {
-        format!("{}B", bytes)
-    }
-}
-
 fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -357,5 +451,58 @@ fn truncate(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use egui::Shape;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn pick_drop_target_prefers_phone_only_inside_phone_rect() {
+        let shelf = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(180.0, 130.0));
+        let phone = Rect::from_min_size(Pos2::new(190.0, 0.0), Vec2::new(180.0, 130.0));
+
+        assert_eq!(pick_drop_target(shelf, phone, Some(Pos2::new(90.0, 65.0))), DropTarget::Shelf);
+        assert_eq!(pick_drop_target(shelf, phone, Some(Pos2::new(280.0, 65.0))), DropTarget::Phone);
+        assert_eq!(pick_drop_target(shelf, phone, Some(Pos2::new(185.0, 65.0))), DropTarget::Shelf);
+        assert_eq!(pick_drop_target(shelf, phone, Some(Pos2::new(400.0, 200.0))), DropTarget::Shelf);
+        assert_eq!(pick_drop_target(shelf, phone, None), DropTarget::Shelf);
+    }
+
+    #[test]
+    fn dragging_files_draws_non_overlapping_drop_targets() {
+        let ctx = egui::Context::default();
+        crate::install_modern_fonts(&ctx);
+        let config = AppConfig::default();
+        let pal =
+            ThemePalette::from_config(config.theme, config.pastel_palette, &config.custom_theme);
+        let state = Arc::new(Mutex::new(SharedState::new(config)));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(404.0, 160.0))),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut st = state.lock().unwrap();
+                draw_shelf_tab(ui, &mut st, &state, &pal, true);
+            });
+        });
+
+        let find_label = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+        };
+
+        let shelf_label = find_label("Keep in shelf").expect("Keep in shelf label should be drawn");
+        let phone_label = find_label("Send to phone").expect("Send to phone label should be drawn");
+        assert!(!shelf_label.intersects(phone_label));
     }
 }

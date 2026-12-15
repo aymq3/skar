@@ -129,7 +129,7 @@ pub(super) fn performance(ui: &mut Ui, st: &SharedState, pal: &ThemePalette) {
     response.on_hover_text("Download and upload rates · HUD frame rate");
 }
 
-fn bitrate(bps: f64) -> String {
+pub(super) fn bitrate(bps: f64) -> String {
     if bps >= 1e9 {
         format!("{:.1} Gbps", bps / 1e9)
     } else if bps >= 1e6 {
@@ -612,7 +612,7 @@ fn focus_ring(ui: &Ui, rect: Rect, focus: &FocusState, pal: &ThemePalette) {
     );
 }
 
-fn play_pause(ui: &mut Ui, running: bool, size: f32, pal: &ThemePalette) -> bool {
+pub(super) fn play_pause(ui: &mut Ui, running: bool, size: f32, pal: &ThemePalette) -> bool {
     let (icon, label) = if running {
         (Icon::Pause, "Pause")
     } else {

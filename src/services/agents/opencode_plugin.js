@@ -1,4 +1,4 @@
-// Added by Skar (Settings > Tabs > Agent connections). Tells Skar, on this computer only, when a
+// Added by Skar (Settings > Agent Connections). Tells Skar, on this computer only, when a
 // session starts, finishes or needs you. Delete this file or click Disconnect to stop.
 const PORT = process.env.SKAR_AGENT_PORT || 47630
 const STATUS = {

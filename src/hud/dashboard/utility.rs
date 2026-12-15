@@ -1,8 +1,8 @@
 use crate::config::{WidgetConfig, WidgetTodo};
 use crate::hud::{icons::Icon, widgets};
 use crate::theme::{font_medium, rich_medium, rich_semibold, ThemePalette};
-use chrono::{Local, Utc};
-use egui::{Align, DragValue, Key, Layout, ScrollArea, TextEdit, TextWrapMode, Ui};
+use chrono::Local;
+use egui::{Align, Key, Layout, ScrollArea, TextEdit, TextWrapMode, Ui};
 use std::time::Duration;
 
 pub(super) fn clock(ui: &mut Ui, pal: &ThemePalette, us_date_format: bool) {
@@ -24,70 +24,6 @@ pub(super) fn clock(ui: &mut Ui, pal: &ThemePalette, us_date_format: bool) {
         pal.text_secondary,
     ));
     ui.ctx().request_repaint_after(Duration::from_secs(1));
-}
-
-pub(super) fn world_clock(ui: &mut Ui, pal: &ThemePalette, config: &mut WidgetConfig) -> bool {
-    let mut changed = false;
-    let offset = config.world_clock_offset_minutes.clamp(-720, 840);
-    let now = Utc::now() + chrono::Duration::minutes(i64::from(offset));
-    ui.label(rich_medium("World clock", 11.0, pal.text_secondary));
-    ui.horizontal(|ui| {
-        ui.label(rich_semibold(
-            now.format("%H:%M").to_string(),
-            30.0,
-            pal.text_primary,
-        ));
-        ui.label(rich_medium(
-            now.format("%a, %-d %b").to_string(),
-            10.0,
-            pal.text_secondary,
-        ));
-    });
-    ui.horizontal(|ui| {
-        changed |= ui
-            .add(
-                TextEdit::singleline(&mut config.world_clock_label)
-                    .hint_text("City label")
-                    .char_limit(30)
-                    .font(font_medium(11.0))
-                    .desired_width((ui.available_width() - 84.0).max(38.0)),
-            )
-            .on_hover_text("Name this clock")
-            .changed();
-        changed |= ui
-            .add(
-                DragValue::new(&mut config.world_clock_offset_minutes)
-                    .range(-720..=840)
-                    .speed(15.0)
-                    .custom_formatter(|minutes, _| format_utc_offset(minutes as i32))
-                    .custom_parser(parse_utc_offset)
-                    .update_while_editing(false),
-            )
-            .on_hover_text("Drag to adjust the fixed UTC offset or click to enter ±HH:MM")
-            .changed();
-    });
-    ui.ctx().request_repaint_after(Duration::from_secs(1));
-    changed
-}
-
-fn format_utc_offset(minutes: i32) -> String {
-    let magnitude = minutes.unsigned_abs();
-    let sign = if minutes < 0 { '-' } else { '+' };
-    format!("UTC{sign}{:02}:{:02}", magnitude / 60, magnitude % 60)
-}
-
-fn parse_utc_offset(text: &str) -> Option<f64> {
-    let text = text.trim().trim_start_matches("UTC").trim();
-    let is_negative = text.starts_with(['-', '−']);
-    let text = text.trim_start_matches(['+', '-', '−']);
-    let (hours, minutes) = text.split_once(':').unwrap_or((text, "0"));
-    let hours = hours.parse::<u32>().ok()?;
-    let minutes = minutes.parse::<u32>().ok()?;
-    if hours > 14 || minutes >= 60 {
-        return None;
-    }
-    let magnitude = f64::from(hours * 60 + minutes);
-    Some(if is_negative { -magnitude } else { magnitude })
 }
 
 #[derive(Default)]

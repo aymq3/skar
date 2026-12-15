@@ -63,6 +63,15 @@ pub enum Icon {
     Headphones,
     Battery(u8),
     Controls,
+    Calendar,
+    ChevronLeft,
+    ChevronRight,
+    Grip,
+    Smartphone,
+    Video,
+    Record,
+    Stop,
+    Film,
 }
 
 impl Icon {
@@ -131,6 +140,15 @@ impl Icon {
             Icon::Battery(41..=75) => "\u{e057}", // battery-medium
             Icon::Battery(_) => "\u{e055}", // battery-full
             Icon::Controls => "\u{e162}", // sliders-vertical
+            Icon::Calendar => "\u{e063}", // calendar
+            Icon::ChevronLeft => "\u{e06e}", // chevron-left
+            Icon::ChevronRight => "\u{e06f}", // chevron-right
+            Icon::Grip => "\u{e0eb}", // grip-vertical
+            Icon::Smartphone => "\u{e163}", // smartphone
+            Icon::Video => "\u{e1a5}", // video
+            Icon::Record => "\u{e345}", // circle-dot
+            Icon::Stop => "\u{e083}", // circle-stop
+            Icon::Film => "\u{e0d0}", // film
         }
     }
 }
@@ -231,6 +249,8 @@ mod tests {
             Icon::Globe, Icon::TextScan, Icon::Monitor, Icon::MonitorOff, Icon::Volume,
             Icon::VolumeMuted, Icon::Sun, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth,
             Icon::Moon, Icon::Coffee, Icon::Headphones, Icon::Controls,
+            Icon::Calendar, Icon::ChevronLeft, Icon::ChevronRight, Icon::Grip,
+            Icon::Smartphone, Icon::Video, Icon::Record, Icon::Stop, Icon::Film,
         ];
         icons.extend([0, 25, 60, 100].map(Icon::Battery));
         for icon in icons {

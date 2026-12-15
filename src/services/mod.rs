@@ -3,14 +3,18 @@ pub mod art;
 #[cfg(target_os = "linux")]
 pub mod browser_tabs;
 mod browser_playback;
+pub mod calendar;
 pub mod clipboard;
 pub mod downloads;
 pub mod focus;
 pub mod lyrics;
 pub mod perf;
+pub mod recorder;
+pub mod spectrum;
 pub mod system_controls;
 pub mod weather;
 pub mod wifi_share;
+pub mod world_clock;
 
 use crate::config::{HudShape, ThemeKind};
 use crate::platform::{self, PlatformEvent};
@@ -304,7 +308,7 @@ pub fn start_all(state: AppStateHandle) {
                         st.album_art.revision = st.album_art.revision.wrapping_add(1);
                     }
                     art_missing = st.album_art.rgba.is_none();
-                    want_lyrics = st.config.show_lyrics;
+                    want_lyrics = st.config.wants_lyrics();
                 }
                 if let Some(filter) = updated_filter {
                     platform::set_media_filter(filter);
@@ -372,6 +376,8 @@ pub fn start_all(state: AppStateHandle) {
     perf::spawn_perf_service(state.clone());
     weather::spawn_weather_service(state.clone());
     system_controls::spawn_system_controls_service(state.clone());
+    spectrum::spawn_spectrum_service();
+    calendar::spawn_calendar_service(state.clone());
     focus::spawn_focus_service(state);
 }
 

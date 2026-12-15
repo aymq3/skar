@@ -290,6 +290,21 @@ pub fn icon_tab(
     resp.on_hover_text(tooltip)
 }
 
+/// File size for lists, such as `1.2 MB`.
+pub fn fmt_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let size = bytes as f64;
+    if size >= KB * KB * KB {
+        format!("{:.1} GB", size / (KB * KB * KB))
+    } else if size >= KB * KB {
+        format!("{:.1} MB", size / (KB * KB))
+    } else if size >= KB {
+        format!("{:.0} KB", size / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Circular vector icon button with smooth hover easing & pressed scale
 pub fn icon_btn(
     ui: &mut Ui,
@@ -492,5 +507,18 @@ fn hover_blend(c: Color32, hov_t: f32) -> Color32 {
             c.b().saturating_add(add),
             c.a().saturating_add((26.0 * hov_t) as u8),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_size;
+
+    #[test]
+    fn sizes_show_the_whole_unit() {
+        assert_eq!(fmt_size(36), "36 B");
+        assert_eq!(fmt_size(2048), "2 KB");
+        assert_eq!(fmt_size(1_258_291), "1.2 MB");
+        assert_eq!(fmt_size(3 << 30), "3.0 GB");
     }
 }

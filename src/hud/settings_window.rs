@@ -1,5 +1,5 @@
 use crate::config::{
-    AppConfig, DisplayMode, EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette,
+    AppConfig, DisplayMode, EnabledTabs, HudShape, InGameReminder, MediaRightSlot, MediaText, NotchSlot, PastelPalette,
     ThemeKind, WidgetKind,
 };
 use crate::hud::icons::{paint_icon, Icon};
@@ -16,7 +16,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 const SIDEBAR_WIDTH: f32 = 216.0;
-const SIDEBAR_FOOTER_HEIGHT: f32 = 128.0;
+const SIDEBAR_FOOTER_HEIGHT: f32 = 112.0;
 const ACCENT: Color32 = Color32::from_rgb(35, 131, 226);
 
 #[cfg(target_os = "windows")]
@@ -28,6 +28,7 @@ const PREFERENCE_SECTIONS: &[SettingsSection] =
     &[SettingsSection::Appearance, SettingsSection::Behavior];
 const MODULE_SECTIONS: &[SettingsSection] = &[
     SettingsSection::Tabs,
+    SettingsSection::Agents,
     SettingsSection::Commands,
     SettingsSection::MediaWeather,
     SettingsSection::PerfFocus,
@@ -40,6 +41,7 @@ enum SettingsSection {
     Appearance,
     Behavior,
     Tabs,
+    Agents,
     Commands,
     MediaWeather,
     PerfFocus,
@@ -52,6 +54,7 @@ impl SettingsSection {
             Self::Appearance => "Appearance",
             Self::Behavior => "Behavior",
             Self::Tabs => "Tabs",
+            Self::Agents => "Agent Connections",
             Self::Commands => "Command Palette",
             Self::MediaWeather => "Media & Weather",
             Self::PerfFocus => "Widgets & Reminders",
@@ -64,6 +67,7 @@ impl SettingsSection {
             Self::Appearance => Icon::Palette,
             Self::Behavior => Icon::Sliders,
             Self::Tabs => Icon::Grid,
+            Self::Agents => Icon::Terminal,
             Self::Commands => Icon::Search,
             Self::MediaWeather => Icon::Music,
             Self::PerfFocus => Icon::Dashboard,
@@ -74,7 +78,11 @@ impl SettingsSection {
     fn group(self) -> &'static str {
         match self {
             Self::Appearance | Self::Behavior => "Preferences",
-            Self::Tabs | Self::Commands | Self::MediaWeather | Self::PerfFocus => "Modules",
+            Self::Tabs
+            | Self::Agents
+            | Self::Commands
+            | Self::MediaWeather
+            | Self::PerfFocus => "Modules",
             Self::NotificationsShortcuts => "System",
         }
     }
@@ -352,6 +360,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "screenshot capture folder directory path",
     },
     SettingMeta {
+        id: "recording_folder",
+        title: "Recordings folder",
+        section: SettingsSection::Behavior,
+        keywords: "recording record screen video save folder directory path location",
+    },
+    SettingMeta {
         id: "browser_auto_hide",
         title: "Hide over maximized browsers",
         section: SettingsSection::Behavior,
@@ -430,6 +444,12 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "downloads browser files tab module",
     },
     SettingMeta {
+        id: "tab_recording",
+        title: "Recording",
+        section: SettingsSection::Tabs,
+        keywords: "recording record screen video capture ffmpeg tab module",
+    },
+    SettingMeta {
         id: "tab_agents",
         title: "AI Agents",
         section: SettingsSection::Tabs,
@@ -438,7 +458,7 @@ static SEARCH_INDEX: &[SettingMeta] = &[
     SettingMeta {
         id: "agent_hooks",
         title: "Agent connections",
-        section: SettingsSection::Tabs,
+        section: SettingsSection::Agents,
         keywords: "connect disconnect hooks ai agents claude code antigravity agy codex grok cursor copilot gemini status",
     },
     SettingMeta {
@@ -484,6 +504,18 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         keywords: "playing right slot eq time date temp battery off visualizer",
     },
     SettingMeta {
+        id: "compact_media_text",
+        title: "Playing text",
+        section: SettingsSection::MediaWeather,
+        keywords: "playing text title lyrics collapsed notch karaoke words",
+    },
+    SettingMeta {
+        id: "compact_lyrics_words",
+        title: "Words at a time",
+        section: SettingsSection::MediaWeather,
+        keywords: "lyrics words group collapsed notch",
+    },
+    SettingMeta {
         id: "media_player_filter",
         title: "Hidden players",
         section: SettingsSection::MediaWeather,
@@ -493,13 +525,25 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         id: "widget_layout",
         title: "Dashboard widgets",
         section: SettingsSection::PerfFocus,
-        keywords: "customize add remove reorder arrange widget cards dashboard clock calculator",
+        keywords: "customize add remove reorder arrange widget cards dashboard clock calculator calendar disks network timer drag",
     },
     SettingMeta {
         id: "ping_target",
         title: "Ping target",
         section: SettingsSection::PerfFocus,
         keywords: "ping ip address ipv4 ipv6 latency jitter packet loss",
+    },
+    SettingMeta {
+        id: "world_clocks",
+        title: "World clock cities",
+        section: SettingsSection::PerfFocus,
+        keywords: "city timezone time zone utc offset",
+    },
+    SettingMeta {
+        id: "calendars",
+        title: "Calendars",
+        section: SettingsSection::PerfFocus,
+        keywords: "ics ical webcal events google outlook agenda month",
     },
     SettingMeta {
         id: "show_perf_strip",
@@ -568,7 +612,7 @@ pub struct SettingsWindowState {
     highlight_key: Option<(&'static str, Instant)>,
     reminder_title: String,
     reminder_interval: String,
-    ping_draft: Option<String>,
+    widgets_ui: widgets_reminders::WidgetsUi,
     capture_ui: behavior::CaptureUi,
     agent_hooks: agent_hooks::AgentHooksUi,
     wayland_banner_dismissed: bool,
@@ -622,7 +666,7 @@ impl SettingsWindowState {
         let viewport_id = ViewportId::from_hash_of("skar_settings_window");
         let ppp = ctx.pixels_per_point().max(0.5);
         let win_w = 780.0_f32;
-        let win_h = 560.0_f32;
+        let win_h = 590.0_f32;
         let pos_x = (mon.x as f32 / ppp) + ((mon.width as f32 / ppp) - win_w) * 0.5;
         let pos_y = (mon.y as f32 / ppp) + ((mon.height as f32 / ppp) - win_h) * 0.5;
         let (iw, ih, irgba) = crate::hud::icons::app_icon_rgba();
@@ -764,6 +808,8 @@ impl SettingsWindowState {
                                         }
                                         SettingsSection::Tabs => {
                                             tabs::draw(ui, &mut st, &pal, highlight);
+                                        }
+                                        SettingsSection::Agents => {
                                             self.agent_hooks.draw(ui, &pal, highlight);
                                         }
                                         SettingsSection::MediaWeather => media_weather::draw(
@@ -781,9 +827,9 @@ impl SettingsWindowState {
                                                 &mut st,
                                                 &pal,
                                                 highlight,
-                                                &mut self.ping_draft,
                                                 &mut self.reminder_title,
                                                 &mut self.reminder_interval,
+                                                &mut self.widgets_ui,
                                             );
                                         }
                                         SettingsSection::NotificationsShortcuts => {
@@ -927,6 +973,10 @@ fn visible_row(id: &'static str, config: &AppConfig) -> &'static str {
             (config.browser_auto_hide, "browser_auto_hide")
         }
         "media_blur_pct" => (config.media_ambient_color, "media_ambient_color"),
+        "compact_lyrics_words" => (
+            config.compact_media_text == crate::config::MediaText::Lyrics,
+            "compact_media_text",
+        ),
         _ => (true, id),
     };
     if shown { id } else { parent }
@@ -1430,21 +1480,27 @@ fn draw_navigation(
     ];
 
     let mut selected = None;
-    for (group_label, sections) in groups {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new(group_label)
-                .font(font_semibold(9.5))
-                .color(pal.text_muted),
-        );
-        ui.add_space(4.0);
-        for &section in sections {
-            if nav_row(ui, pal, section, current == section) {
-                selected = Some(section);
+    // Short windows can't fit every section above the footer.
+    egui::ScrollArea::vertical()
+        .id_salt("settings_navigation")
+        .max_height((ui.available_height() - SIDEBAR_FOOTER_HEIGHT).max(72.0))
+        .show(ui, |ui| {
+            for (group_label, sections) in groups {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(group_label)
+                        .font(font_semibold(9.5))
+                        .color(pal.text_muted),
+                );
+                ui.add_space(4.0);
+                for &section in sections {
+                    if nav_row(ui, pal, section, current == section) {
+                        selected = Some(section);
+                    }
+                    ui.add_space(1.0);
+                }
             }
-            ui.add_space(1.0);
-        }
-    }
+        });
     selected
 }
 
@@ -1739,6 +1795,7 @@ mod tests {
             "capture_shortcut",
             "capture_save_without_asking",
             "capture_folder",
+            "recording_folder",
             "hover_expand",
             "open_on_click_only",
             "hover_delay_ms",
@@ -1767,6 +1824,7 @@ mod tests {
             "tab_widgets",
             "tab_launcher",
             "tab_downloads",
+            "tab_recording",
             "tab_agents",
             "agent_hooks",
             "tab_notifications",
@@ -1792,10 +1850,14 @@ mod tests {
             "media_blur_pct",
             "show_lyrics",
             "compact_media_right",
+            "compact_media_text",
+            "compact_lyrics_words",
             "media_player_filter",
             // Widgets & Reminders
             "widget_layout",
             "ping_target",
+            "world_clocks",
+            "calendars",
             "show_perf_strip",
             "perf_cpu",
             "perf_gpu",

@@ -11,6 +11,7 @@ pub mod launcher_tab;
 mod command_palette;
 pub mod media_tab;
 pub mod notifications_tab;
+pub mod recording_tab;
 #[allow(dead_code)]
 pub mod settings_tab;
 pub mod settings_window;
@@ -103,6 +104,8 @@ pub struct SkarApp {
     switcher: Option<switcher::Switcher>,
     body_tab: HudTab,
     tab_changed_at: Instant,
+    last_drop_rects: Option<(Rect, Rect)>,
+    last_drop_target: Option<shelf_tab::DropTarget>,
 }
 
 /// Extra notch height while the volume/brightness pop-up is showing.
@@ -179,12 +182,15 @@ impl SkarApp {
             switcher: None,
             body_tab: HudTab::Media,
             tab_changed_at: Instant::now(),
+            last_drop_rects: None,
+            last_drop_target: None,
         }
     }
 }
 
 impl eframe::App for SkarApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::services::recorder::finish_before_exit();
         crate::services::system_controls::stop_keep_awake();
         crate::services::system_controls::release_system_osd(&self.state);
     }
@@ -345,6 +351,7 @@ impl eframe::App for SkarApp {
             HudTab::Widgets => dashboard::PANEL_HEIGHT,
             HudTab::Launcher => 206.0f32,
             HudTab::Downloads => 208.0f32,
+            HudTab::Recording => recording_tab::PANEL_HEIGHT,
             HudTab::Agents => 242.0f32,
             HudTab::Notifications => 212.0f32,
             HudTab::Settings => 196.0f32,
@@ -362,6 +369,15 @@ impl eframe::App for SkarApp {
 
         if let Ok(mut st) = self.state.lock() {
             self.dashboard_ui.poll(ctx, &mut st.config);
+            if std::mem::take(&mut st.calendar_requested) {
+                self.active_tab = HudTab::Widgets;
+                self.dashboard_ui.open_month();
+            } else if !self.expanded
+                && self.pending_click_open.is_none()
+                && self.spring_pos < 0.05
+            {
+                self.dashboard_ui.close_month();
+            }
             always_on_top_pref = st.config.fullscreen_overlay_mode;
             #[cfg(not(target_os = "windows"))]
             {
@@ -442,13 +458,38 @@ impl eframe::App for SkarApp {
             }
 
             if !dropped_paths.is_empty() {
+                let target = if st.config.enabled_tabs.shelf {
+                    let pointer = shelf_tab::cursor_pos_in_window(ctx);
+                    match (self.last_drop_rects, pointer) {
+                        (Some((shelf_rect, phone_rect)), Some(pos)) => {
+                            shelf_tab::pick_drop_target(shelf_rect, phone_rect, Some(pos))
+                        }
+                        _ => self.last_drop_target.unwrap_or(shelf_tab::DropTarget::Shelf),
+                    }
+                } else {
+                    shelf_tab::DropTarget::Shelf
+                };
                 shelf_tab::add_paths_to_shelf(&mut st, dropped_paths);
+                if target == shelf_tab::DropTarget::Phone && !st.wifi_share.running {
+                    let sh = self.state.clone();
+                    std::thread::spawn(move || crate::services::wifi_share::start_wifi_server(sh));
+                }
                 if st.config.enabled_tabs.shelf {
                     self.active_tab = HudTab::Shelf;
                 }
                 self.expanded = true;
                 self.last_hovered_at = Some(now);
-                st.set_status("Added file(s) to shelf");
+                st.set_status(if target == shelf_tab::DropTarget::Phone {
+                    "Sharing file(s) with phone"
+                } else {
+                    "Added file(s) to shelf"
+                });
+                self.last_drop_rects = None;
+                self.last_drop_target = None;
+            }
+            if !hovered_files {
+                self.last_drop_rects = None;
+                self.last_drop_target = None;
             }
 
             let scale = ctx.pixels_per_point().max(0.5);
@@ -782,7 +823,9 @@ impl eframe::App for SkarApp {
                     st.media.has_track() && st.media.status == PlaybackStatus::Playing;
                 let base_idle = st.config.compact_width_px.clamp(150.0, 360.0);
                 let mut w: f32 = if playing_now {
-                    base_idle.max(216.0)
+                    // Lyrics need room for a few words.
+                    let lyrics = st.config.compact_media_text == crate::config::MediaText::Lyrics;
+                    base_idle.max(if lyrics { 260.0 } else { 216.0 })
                 } else {
                     base_idle
                 };
@@ -791,6 +834,12 @@ impl eframe::App for SkarApp {
                 }
                 if st.focus.running {
                     w += 54.0;
+                }
+                if st.countdown.running() {
+                    w += 54.0;
+                }
+                if st.recording.active() {
+                    w += 62.0;
                 }
                 if st.mic_call.call_active {
                     w += 62.0;
@@ -841,7 +890,12 @@ impl eframe::App for SkarApp {
                 ));
             }
 
-            if st.media.status == PlaybackStatus::Playing || st.focus.running || st.mic_call.call_active {
+            if st.media.status == PlaybackStatus::Playing
+                || st.focus.running
+                || st.countdown.running()
+                || st.recording.active()
+                || st.mic_call.call_active
+            {
                 need_media_repaint = true;
             }
         }
@@ -1144,6 +1198,7 @@ impl eframe::App for SkarApp {
                             let consumed = compact::draw_compact_bar(
                                 ui,
                                 &mut st,
+                                &self.state,
                                 &pal,
                                 self.album_tex.as_ref(),
                                 time_secs,
@@ -1226,6 +1281,8 @@ impl eframe::App for SkarApp {
         if is_animating {
             // Full native VSync / GPU frame pacing during morph animation
             ctx.request_repaint();
+        } else if hovered_files {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.pending_click_open.is_some() {
             // Wake up when the double-click window ends so a single click opens promptly.
             ctx.request_repaint_after(Duration::from_millis(60));
@@ -1286,6 +1343,7 @@ impl SkarApp {
                     (HudTab::Widgets, icons::Icon::Dashboard),
                     (HudTab::Launcher, icons::Icon::Rocket),
                     (HudTab::Downloads, icons::Icon::Download),
+                    (HudTab::Recording, icons::Icon::Video),
                     (HudTab::Agents, icons::Icon::Terminal),
                     (HudTab::Notifications, icons::Icon::Bell),
                 ] {
@@ -1515,7 +1573,16 @@ impl SkarApp {
                 &mut self.controls_ui,
                 pal,
             ),
-            HudTab::Shelf => shelf_tab::draw_shelf_tab(ui, st, &self.state, pal, hovered_files),
+            HudTab::Shelf => {
+                if let Some((shelf_rect, phone_rect)) =
+                    shelf_tab::draw_shelf_tab(ui, st, &self.state, pal, hovered_files)
+                {
+                    let pointer = shelf_tab::cursor_pos_in_window(ui.ctx());
+                    self.last_drop_rects = Some((shelf_rect, phone_rect));
+                    self.last_drop_target =
+                        Some(shelf_tab::pick_drop_target(shelf_rect, phone_rect, pointer));
+                }
+            }
             HudTab::Clipboard => {
                 clipboard_tab::draw_clipboard_tab(ui, st, &mut self.clipboard_ui, pal)
             }
@@ -1528,6 +1595,9 @@ impl SkarApp {
                 launcher_tab::draw_launcher_tab(ui, st, &mut self.launcher_ui, pal)
             }
             HudTab::Downloads => downloads_tab::draw_downloads_tab(ui, st, pal),
+            HudTab::Recording => {
+                recording_tab::draw_recording_tab(ui, st, &self.state, self.monitor, pal)
+            }
             HudTab::Agents => agents_tab::draw_agents_tab(ui, st, pal),
             HudTab::Notifications => notifications_tab::draw_notifications_tab(ui, st, pal),
             HudTab::Settings => settings_tab::draw_settings_tab(ui, st, pal),

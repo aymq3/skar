@@ -1,10 +1,11 @@
-use crate::platform;
 use crate::config::WidgetKind;
-use crate::state::AppStateHandle;
-use std::collections::HashMap;
+use crate::platform;
+use crate::state::{AppStateHandle, DiskUsage};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
-use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
+use sysinfo::{Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
 
 fn shorten_cpu_brand(raw: &str) -> String {
     let cleaned = raw
@@ -89,6 +90,8 @@ pub fn spawn_perf_service(state: AppStateHandle) {
             );
             let mut components = Components::new_with_refreshed_list();
             let mut networks = Networks::new_with_refreshed_list();
+            let mut sys_disks = Disks::new();
+            let mut last_disk_refresh: Option<Instant> = None;
             let mut last_network_sample = Instant::now();
             let cpu_name = sys
                 .cpus()
@@ -161,6 +164,18 @@ pub fn spawn_perf_service(state: AppStateHandle) {
                     }
                     st.perf.ram_history.push_back(ram_used_gb / ram_total_gb * 100.0);
 
+                    let rx_rate = st.perf.network_rx_bps as f32;
+                    if st.perf.network_rx_history.len() >= 48 {
+                        st.perf.network_rx_history.pop_front();
+                    }
+                    st.perf.network_rx_history.push_back(rx_rate);
+
+                    let tx_rate = st.perf.network_tx_bps as f32;
+                    if st.perf.network_tx_history.len() >= 48 {
+                        st.perf.network_tx_history.pop_front();
+                    }
+                    st.perf.network_tx_history.push_back(tx_rate);
+
                     // Fire any due snoozed reminders
                     let mut due_snoozed = Vec::new();
                     st.snoozed_reminders.retain(|(at, title)| {
@@ -204,14 +219,44 @@ pub fn spawn_perf_service(state: AppStateHandle) {
                     }
                 }
 
-                let perf_visible = state
+                let (perf_visible, disks_active) = state
                     .lock()
                     .map(|s| {
-                        s.config.show_perf_strip_in_compact
-                            || (s.config.enabled_tabs.widgets
-                                && s.config.widgets.layout.contains(&WidgetKind::Performance))
+                        let widgets_on = s.config.enabled_tabs.widgets;
+                        let perf = s.config.show_perf_strip_in_compact
+                            || (widgets_on
+                                && (s.config.widgets.layout.contains(&WidgetKind::Performance)
+                                    || s.config.widgets.layout.contains(&WidgetKind::Network)));
+                        let disks = widgets_on && s.config.widgets.layout.contains(&WidgetKind::Disks);
+                        (perf, disks)
                     })
-                    .unwrap_or(false);
+                    .unwrap_or((false, false));
+
+                if !disks_active {
+                    if last_disk_refresh.is_some() {
+                        last_disk_refresh = None;
+                        if let Ok(mut st) = state.lock() {
+                            st.perf.disks.clear();
+                        }
+                    }
+                } else if last_disk_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    // Refresh outside the state lock because network mounts can hang.
+                    sys_disks.refresh(true);
+                    let collected = collect_disks(&sys_disks);
+                    last_disk_refresh = Some(Instant::now());
+                    if let Ok(mut st) = state.lock() {
+                        if st.config.enabled_tabs.widgets
+                            && st.config.widgets.layout.contains(&WidgetKind::Disks)
+                        {
+                            st.perf.disks = collected;
+                        } else {
+                            st.perf.disks.clear();
+                            last_disk_refresh = None;
+                        }
+                    }
+                }
+
                 thread::sleep(if perf_visible {
                     Duration::from_secs(2)
                 } else {
@@ -220,6 +265,84 @@ pub fn spawn_perf_service(state: AppStateHandle) {
             }
         })
         .ok();
+}
+
+struct DiskEntry<'a> {
+    device: &'a str,
+    fs: &'a str,
+    mount: &'a str,
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+fn collect_disks(disks: &Disks) -> Vec<DiskUsage> {
+    let entries: Vec<DiskEntry<'_>> = disks
+        .list()
+        .iter()
+        .map(|d| DiskEntry {
+            device: d.name().to_str().unwrap_or(""),
+            fs: d.file_system().to_str().unwrap_or(""),
+            mount: d.mount_point().to_str().unwrap_or(""),
+            total_bytes: d.total_space(),
+            available_bytes: d.available_space(),
+        })
+        .collect();
+    filter_and_sort_disks(&entries)
+}
+
+fn filter_and_sort_disks(entries: &[DiskEntry<'_>]) -> Vec<DiskUsage> {
+    const MIN_BYTES: u64 = 1_000_000_000;
+    const IGNORED_FS: [&str; 5] = ["squashfs", "tmpfs", "devtmpfs", "overlay", "efivarfs"];
+    let mut seen_devices = HashSet::new();
+    let mut out = Vec::new();
+
+    for entry in entries {
+        if entry.total_bytes < MIN_BYTES {
+            continue;
+        }
+        if IGNORED_FS
+            .iter()
+            .any(|ignored| entry.fs.eq_ignore_ascii_case(ignored))
+        {
+            continue;
+        }
+        let mount_path = Path::new(entry.mount);
+        if mount_path.starts_with("/boot")
+            || mount_path.starts_with("/snap")
+            || mount_path.starts_with("/var/lib/docker")
+        {
+            continue;
+        }
+        if !entry.device.is_empty() && !seen_devices.insert(entry.device.to_owned()) {
+            continue;
+        }
+        let name = disk_display_name(entry.mount);
+        out.push(DiskUsage {
+            name,
+            used_bytes: entry.total_bytes.saturating_sub(entry.available_bytes),
+            total_bytes: entry.total_bytes,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        (b.name == "System")
+            .cmp(&(a.name == "System"))
+            .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+    });
+    out
+}
+
+fn disk_display_name(mount: &str) -> String {
+    if mount == "/" || mount.eq_ignore_ascii_case("C:\\") || mount.eq_ignore_ascii_case("C:/") {
+        return "System".into();
+    }
+    let trimmed = mount.trim_end_matches(['/', '\\']);
+    let last = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    if last.is_empty() {
+        mount.to_owned()
+    } else {
+        last.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -236,5 +359,60 @@ mod tests {
             shorten_cpu_brand("AMD Ryzen 7 7800X3D 8-Core Processor"),
             "AMD Ryzen 7 7800X3D 8-Core"
         );
+    }
+
+    #[test]
+    fn filters_names_and_sorts_disks() {
+        let gib = 1_000_000_000_u64;
+        let entries = [
+            DiskEntry {
+                device: "/dev/loop0",
+                fs: "squashfs",
+                mount: "/snap/core/1",
+                total_bytes: 5 * gib,
+                available_bytes: 0,
+            },
+            DiskEntry {
+                device: "/dev/nvme0n1p1",
+                fs: "vfat",
+                mount: "/boot/efi",
+                total_bytes: 2 * gib,
+                available_bytes: gib,
+            },
+            DiskEntry {
+                device: "/dev/sda1",
+                fs: "ext4",
+                mount: "/mnt/small",
+                total_bytes: 500_000_000,
+                available_bytes: 100_000_000,
+            },
+            DiskEntry {
+                device: "/dev/nvme1n1",
+                fs: "ext4",
+                mount: "/mnt/games",
+                total_bytes: 1000 * gib,
+                available_bytes: 400 * gib,
+            },
+            DiskEntry {
+                device: "/dev/nvme0n1p2",
+                fs: "ext4",
+                mount: "/",
+                total_bytes: 250 * gib,
+                available_bytes: 100 * gib,
+            },
+            DiskEntry {
+                device: "/dev/nvme0n1p2",
+                fs: "ext4",
+                mount: "/home",
+                total_bytes: 250 * gib,
+                available_bytes: 100 * gib,
+            },
+        ];
+        let disks = filter_and_sort_disks(&entries);
+        assert_eq!(disks.len(), 2);
+        assert_eq!(disks[0].name, "System");
+        assert_eq!(disks[0].used_bytes, 150 * gib);
+        assert_eq!(disks[1].name, "games");
+        assert_eq!(disks[1].total_bytes, 1000 * gib);
     }
 }

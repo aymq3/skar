@@ -1,6 +1,21 @@
 use crate::state::{AppStateHandle, FocusPhase};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn format_countdown_length(total: Duration) -> String {
+    let secs = total.as_secs();
+    if secs >= 3600 {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        if mins == 0 {
+            format!("{hours} h")
+        } else {
+            format!("{hours} h {mins} min")
+        }
+    } else {
+        format!("{} min", (secs / 60).max(1))
+    }
+}
 
 pub fn spawn_focus_service(state: AppStateHandle) {
     thread::Builder::new()
@@ -8,6 +23,16 @@ pub fn spawn_focus_service(state: AppStateHandle) {
         .spawn(move || loop {
             thread::sleep(Duration::from_secs(1));
             if let Ok(mut st) = state.lock() {
+                let total = st.countdown.total;
+                if st.countdown.take_finished(Instant::now()) {
+                    st.push_notification(
+                        "Timer",
+                        "Time's up",
+                        format_countdown_length(total),
+                        true,
+                        false,
+                    );
+                }
                 if !st.focus.running {
                     continue;
                 }

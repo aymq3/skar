@@ -113,14 +113,15 @@ Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnig
 
 | Feature | What you can do |
 | --- | --- |
-| Media | Control playback, follow synced lyrics, and see album art. |
+| Media | Control playback, follow synced lyrics, and see album art. While music plays, the collapsed notch shows a visualizer driven by the real sound, and can show the lyrics a few words at a time (**Settings → Media & Weather → Playing text**). |
 | Controls | Show a volume and brightness pop-up in the HUD (optionally hiding the system one on Windows and Xfce), adjust both, switch audio outputs, toggle Wi-Fi, Bluetooth, Do Not Disturb, mic mute, keep awake, screen off, and dark mode, and view connected Bluetooth device batteries. |
-| File shelf | Drop files onto the collapsed HUD. Start QR Share to transfer files between your computer and phone over a local network. |
+| File shelf | Drag files onto the HUD to keep them in the shelf or send them to your phone. Start QR Share to transfer files between your computer and phone over a local network. |
+| Recording | Record the whole screen with system sound and, if you turn it on, the microphone. Needs `ffmpeg` and, on Linux, an X11 session. Recordings are saved in Videos/Recordings unless you choose another folder in **Settings → Behavior**. On Windows, recordings have no sound. |
 | Screen search | Press **Print Screen** (record any key or combination in **Settings → Behavior**) or open from the HUD/tray to select part of a display, annotate (pen, arrow, rectangle, text), copy (**Ctrl+C** / **Enter**), save (**Ctrl+S**), extract text, decode a QR code, translate text, or search by image. |
-| Widgets | Arrange clocks, weather, system stats, ping, battery, focus and call timers, a calculator, a photo, or a to-do list. |
+| Widgets | Arrange clocks, a calendar, weather, system stats, disks, network, ping, battery, timers, a calculator, a photo, or a to-do list. Click the clock for a month view. Add ICS calendars and world clock cities in **Settings → Widgets & Reminders**. |
 | Clipboard | Filter text, links, images, and file lists. Pin items to retain them across restarts. |
 | Downloads | Track files in Downloads. Add the optional browser bridge for transfer totals and pause, resume, and cancel controls. |
-| Notifications and agents | Review desktop alerts, enable Do Not Disturb, and see which coding agents are open, working, done or waiting for you. Connect Claude Code, Codex, Grok Build (formerly Cursor), OpenCode, Copilot CLI, Gemini CLI or Antigravity in **Settings → Tabs** for instant updates. |
+| Notifications and agents | Review desktop alerts, enable Do Not Disturb, and see which coding agents are open, working, done or waiting for you. Connect Claude Code, Codex, Grok Build (formerly Cursor), OpenCode, Copilot CLI, Gemini CLI or Antigravity in **Settings → Agent Connections** for instant updates. |
 | Microphone | Toggle mute with **Ctrl+Alt+M**, the HUD's mic button, or the tray menu. If another app already uses Ctrl+Alt+M (XFCE uses it for Find Cursor), Skar tells you in Notifications. |
 
 You can also set the ping target, focus intervals, and repeating reminders in **Widgets & Reminders**.
@@ -151,6 +152,8 @@ Linux integrations depend on the desktop session. Media uses MPRIS, audio uses P
 | Package or tool | Used for |
 | --- | --- |
 | `playerctl` | Media controls |
+| `parec` (in `pulseaudio-utils`) | Music visualizer |
+| `ffmpeg` | Screen recording |
 | `wpctl` (PipeWire) or `pactl` (PulseAudio) | Speaker volume and microphone mute |
 | `pw-play`, `paplay`, or `aplay` | Interface sounds |
 | `xclip` | Copied files in the clipboard history |

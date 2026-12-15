@@ -1,17 +1,18 @@
 use crate::hud::icons::{paint_icon, Icon};
 use crate::hud::widgets;
 use crate::platform::PlaybackStatus;
-use crate::state::{OsdKind, SharedState};
+use crate::state::{AppStateHandle, OsdKind, SharedState};
 use crate::theme::{rich_medium, rich_semibold, ThemePalette};
 use chrono::Local;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Ui, Vec2};
 use std::time::{Duration, Instant};
 
-/// Returns `true` if an interactive toast button (Snooze / Dismiss) was clicked so the HUD
-/// does not also expand on the same click.
+/// Returns `true` if an interactive button (Toast Snooze / Dismiss, or Recording Stop) was
+/// clicked so the HUD does not also expand on the same click.
 pub fn draw_compact_bar(
     ui: &mut Ui,
     st: &mut SharedState,
+    state_handle: &AppStateHandle,
     pal: &ThemePalette,
     album_tex: Option<&TextureHandle>,
     time_secs: f64,
@@ -249,6 +250,12 @@ pub fn draw_compact_bar(
             if st.focus.running {
                 right_reserve += 58.0;
             }
+            if st.countdown.running() {
+                right_reserve += 58.0;
+            }
+            if st.recording.active() {
+                right_reserve += 58.0;
+            }
             if st.mic_call.call_active {
                 right_reserve += 59.0;
             } else if st.mic_call.mic_muted {
@@ -258,14 +265,19 @@ pub fn draw_compact_bar(
                 right_reserve += 216.0;
             }
             let title_max_w = (ui.available_width() - right_reserve).max(28.0);
-            ui.allocate_ui(Vec2::new(title_max_w, ui.available_height()), |ui| {
-                ui.add(
-                    egui::Label::new(rich_semibold(&st.media.title, 11.5, pal.text_primary))
-                        .truncate(),
-                );
-            });
+            if st.config.compact_media_text == crate::config::MediaText::Lyrics {
+                draw_lyric_words(ui, st, pal, title_max_w, time_secs);
+            } else {
+                ui.allocate_ui(Vec2::new(title_max_w, ui.available_height()), |ui| {
+                    ui.add(
+                        egui::Label::new(rich_semibold(&st.media.title, 11.5, pal.text_primary))
+                            .truncate(),
+                    );
+                });
+            }
         } else {
-            draw_notch_slot(ui, st, st.config.compact_left, pal);
+            let slot = st.config.compact_left;
+            draw_notch_slot(ui, st, slot, pal);
         }
 
         // Optional ultra-slim Game Strip (FPS · CPU % °C · GPU % °C · RAM G)
@@ -309,8 +321,9 @@ pub fn draw_compact_bar(
                         draw_dynamic_eq(
                             ui,
                             pal.accent,
-                            time_secs,
-                            st.media.status == PlaybackStatus::Playing,
+                            // The capture is taken before the speaker volume, so mute is checked here.
+                            st.controls.muted
+                                || (st.controls.volume_initialized && st.controls.volume == 0),
                         );
                     }
                     crate::config::MediaRightSlot::Time => {
@@ -350,7 +363,8 @@ pub fn draw_compact_bar(
             }
 
             if !show_compact_media {
-                draw_notch_slot(ui, st, st.config.compact_right, pal);
+                let slot = st.config.compact_right;
+                draw_notch_slot(ui, st, slot, pal);
             }
 
             if st.focus.running {
@@ -361,6 +375,42 @@ pub fn draw_compact_bar(
                         .color(pal.accent),
                 );
                 draw_mini_ring(ui, st.focus.progress(), pal.accent, pal.toggle_off);
+            }
+
+            if st.countdown.running() {
+                let now = Instant::now();
+                ui.label(
+                    egui::RichText::new(st.countdown.format(now))
+                        .size(10.0)
+                        .monospace()
+                        .color(pal.accent),
+                );
+                draw_mini_ring(ui, st.countdown.progress(now), pal.accent, pal.toggle_off);
+            }
+
+            if st.recording.active() {
+                let secs = st.recording.elapsed(Instant::now()).as_secs();
+                ui.label(
+                    egui::RichText::new(format!("{:02}:{:02}", secs / 60, secs % 60))
+                        .size(10.0)
+                        .monospace()
+                        .color(pal.danger),
+                );
+                if widgets::icon_btn(
+                    ui,
+                    Icon::Stop,
+                    16.0,
+                    pal.surface_hover,
+                    pal.danger,
+                    "Stop and save",
+                )
+                .clicked()
+                {
+                    if !cfg!(test) {
+                        crate::services::recorder::stop(state_handle);
+                    }
+                    consumed_click = true;
+                }
             }
 
             if st.mic_call.mic_muted {
@@ -378,21 +428,129 @@ pub fn draw_compact_bar(
             }
         });
     });
-    false
+    consumed_click
 }
 
-fn draw_notch_slot(
+/// What `draw_lyric_words` showed last, to roll from it to the next words.
+#[derive(Clone, Default)]
+struct LyricRoll {
+    key: Option<(usize, usize)>,
+    text: String,
+    previous: String,
+    changed_at: f64,
+}
+
+/// The words being sung, rolling up as they change. Shows the title when there are none.
+fn draw_lyric_words(
     ui: &mut Ui,
     st: &SharedState,
+    pal: &ThemePalette,
+    max_width: f32,
+    time_secs: f64,
+) {
+    const ROLL_SECS: f64 = 0.24;
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(max_width, ui.available_height()),
+        egui::Sense::hover(),
+    );
+    let group = (st.lyrics.track_key == st.media.track_key())
+        .then(|| {
+            crate::services::lyrics::group_at(
+                &st.lyrics,
+                st.media_position_secs(),
+                st.config.compact_lyrics_words.clamp(2, 4) as usize,
+            )
+        })
+        .flatten();
+    let (key, text, sung_chars) = match group {
+        Some(g) => (Some(g.key), g.text, g.sung_chars),
+        None => (None, st.media.title.clone(), None),
+    };
+
+    let id = egui::Id::new("compact_lyric_roll");
+    let mut roll: LyricRoll = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if roll.key != key || roll.text != text {
+        roll = LyricRoll {
+            key,
+            previous: std::mem::replace(&mut roll.text, text),
+            text: roll.text,
+            changed_at: time_secs,
+        };
+        ui.data_mut(|d| d.insert_temp(id, roll.clone()));
+    }
+    let progress = ((time_secs - roll.changed_at) / ROLL_SECS).clamp(0.0, 1.0) as f32;
+    let progress = if st.config.reduce_motion { 1.0 } else { progress };
+    let eased = 1.0 - (1.0 - progress).powi(3);
+
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let layout = |text: &str, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            crate::theme::font_semibold(11.5),
+            color,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+        painter.layout_job(job)
+    };
+    let top = |height: f32, offset: f32| {
+        Pos2::new(rect.min.x, rect.center().y - height * 0.5 + offset * rect.height() * 0.7)
+    };
+
+    if progress < 1.0 {
+        let color = pal.text_primary.gamma_multiply(1.0 - eased);
+        let old = layout(&roll.previous, color);
+        painter.galley(top(old.size().y, -eased), old, color);
+        ui.ctx().request_repaint();
+    }
+    let opacity = if progress < 1.0 { eased } else { 1.0 };
+    let bright = pal.text_primary.gamma_multiply(opacity);
+    let Some(sung) = sung_chars else {
+        let words = layout(&roll.text, bright);
+        painter.galley(top(words.size().y, 1.0 - eased), words, bright);
+        return;
+    };
+
+    // Word by word: the whole phrase dimmed, with the sung part bright on top.
+    let dim = pal.text_primary.gamma_multiply(0.45 * opacity);
+    let words = layout(&roll.text, dim);
+    let pos = top(words.size().y, 1.0 - eased);
+    let edge = words.rows.first().map_or(0.0, |row| {
+        let x = |i: usize| row.glyphs.get(i).map_or(row.rect.max.x, |g| g.pos.x);
+        let whole = sung as usize;
+        x(whole) + (x(whole + 1) - x(whole)) * sung.fract()
+    });
+    let sung_rect = Rect::from_min_max(rect.min, Pos2::new(pos.x + edge, rect.max.y));
+    painter.galley(pos, words, dim);
+    painter
+        .with_clip_rect(sung_rect.intersect(painter.clip_rect()))
+        .galley(pos, layout(&roll.text, bright), bright);
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
+/// Draws one compact notch slot. Clicking Time or Date requests the calendar month view when enabled.
+fn draw_notch_slot(
+    ui: &mut Ui,
+    st: &mut SharedState,
     slot: crate::config::NotchSlot,
     pal: &ThemePalette,
 ) {
     use crate::config::NotchSlot;
+    let sense = if st.config.enabled_tabs.widgets {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     match slot {
         NotchSlot::Off => {}
         NotchSlot::Time => {
             let now_str = Local::now().format("%H:%M").to_string();
-            ui.label(rich_semibold(now_str, 11.5, pal.text_primary));
+            if ui
+                .add(egui::Label::new(rich_semibold(now_str, 11.5, pal.text_primary)).sense(sense))
+                .clicked()
+                && st.config.enabled_tabs.widgets
+            {
+                st.calendar_requested = true;
+            }
         }
         NotchSlot::Date => {
             let fmt = if st.config.us_date_format {
@@ -401,7 +559,13 @@ fn draw_notch_slot(
                 "%-d %b"
             };
             let date_str = Local::now().format(fmt).to_string();
-            ui.label(rich_medium(date_str, 11.5, pal.text_primary));
+            if ui
+                .add(egui::Label::new(rich_medium(date_str, 11.5, pal.text_primary)).sense(sense))
+                .clicked()
+                && st.config.enabled_tabs.widgets
+            {
+                st.calendar_requested = true;
+            }
         }
         NotchSlot::Weather => {
             if let Some(temp_c) = st.weather.temp_c {
@@ -451,17 +615,13 @@ fn draw_notch_slot(
     }
 }
 
-fn draw_dynamic_eq(ui: &mut Ui, color: Color32, t: f64, playing: bool) {
+fn draw_dynamic_eq(ui: &mut Ui, color: Color32, muted: bool) {
+    let levels = crate::services::spectrum::levels();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 13.0), egui::Sense::hover());
     let p = ui.painter();
     let cy = rect.center().y;
-    for i in 0..4 {
-        let h = if playing {
-            let phase = t * (6.2 + i as f64 * 0.7) + (i as f64) * 1.55;
-            3.5 + ((phase.sin() * 0.5 + 0.5) as f32) * 8.5
-        } else {
-            2.6
-        };
+    for (i, level) in levels.into_iter().enumerate() {
+        let h = 2.6 + if muted { 0.0 } else { level * 10.4 };
         let x = rect.min.x + 1.0 + i as f32 * 3.8;
         let bar = Rect::from_min_max(
             Pos2::new(x, cy - h * 0.5),

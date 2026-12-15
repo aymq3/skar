@@ -26,6 +26,10 @@ url = "2"
 tiny-skia = "0.11"
 ab_glyph = "0.2"
 epaint_default_fonts = "0.31"
+rustfft = { version = "6", default-features = false }
+icalendar = { version = "0.17", default-features = false, features = ["parser"] }
+rrule = "0.14"
+chrono-tz = "0.10"
 
 [build-dependencies]
 embed-resource = "3"

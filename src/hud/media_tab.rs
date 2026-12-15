@@ -8,6 +8,9 @@ use egui::{
     Color32, CornerRadius, FontId, Pos2, RichText, ScrollArea, Shape, Stroke, TextureHandle, Ui, Vec2,
 };
 
+/// How long the lyrics stay where they were scrolled to before following the song again.
+const LYRICS_HOLD_SECS: f64 = 4.0;
+
 pub fn draw_media_tab(
     ui: &mut Ui,
     st: &mut SharedState,
@@ -22,10 +25,12 @@ pub fn draw_media_tab(
         .animate_bool_responsive(egui::Id::new("media_playing_k"), playing);
 
     // Unified flat backlit canvas: 2 columns when lyrics are enabled, sleek centered single-column when disabled
-    if st.config.show_lyrics {
+    if st.config.show_lyrics && st.config.lyrics_only && st.media.has_track() {
+        draw_lyrics_column(ui, st, state_handle, pal, true);
+    } else if st.config.show_lyrics {
         ui.columns(2, |cols| {
             draw_player_column(&mut cols[0], st, pal, album_tex, time, playing, play_k);
-            draw_lyrics_column(&mut cols[1], st, state_handle, pal);
+            draw_lyrics_column(&mut cols[1], st, state_handle, pal, false);
         });
     } else {
         draw_player_column(ui, st, pal, album_tex, time, playing, play_k);
@@ -285,6 +290,7 @@ fn draw_lyrics_column(
     st: &mut SharedState,
     state_handle: &AppStateHandle,
     pal: &ThemePalette,
+    only: bool,
 ) {
         let track_key = st.media.track_key();
         let matching_lyrics = st.lyrics.track_key == track_key;
@@ -298,19 +304,42 @@ fn draw_lyrics_column(
                 Color32::from_rgba_unmultiplied(255, 255, 255, 22)
             };
             let div_h = (rect.height() - 12.0).clamp(80.0, 140.0);
-            ui.painter().line_segment(
-                [
-                    Pos2::new(rect.min.x - 4.0, rect.min.y + 4.0),
-                    Pos2::new(rect.min.x - 4.0, rect.min.y + 4.0 + div_h),
-                ],
-                Stroke::new(1.0_f32, div_col),
-            );
+            if !only {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.min.x - 4.0, rect.min.y + 4.0),
+                        Pos2::new(rect.min.x - 4.0, rect.min.y + 4.0 + div_h),
+                    ],
+                    Stroke::new(1.0_f32, div_col),
+                );
+            }
 
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label(rich_medium("Lyrics", 10.0, pal.text_secondary));
+                // On its own, the lyrics view has to say what is playing.
+                let heading = if only { st.media.title.as_str() } else { "Lyrics" };
+                let heading_w = (ui.available_width() - 48.0).max(40.0);
+                ui.allocate_ui(Vec2::new(heading_w, 18.0), |ui| {
+                    ui.add(
+                        egui::Label::new(rich_medium(heading, 10.0, pal.text_secondary)).truncate(),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if st.media.has_track()
+                        && widgets::icon_btn(
+                            ui,
+                            Icon::Pin,
+                            18.0,
+                            Color32::TRANSPARENT,
+                            if only { pal.accent } else { pal.text_secondary },
+                            if only { "Show player" } else { "Lyrics only" },
+                        )
+                        .clicked()
+                    {
+                        st.config.lyrics_only = !only;
+                        st.config.save();
+                    }
                     if st.media.has_track()
                         && widgets::icon_btn(
                             ui,
@@ -350,8 +379,18 @@ fn draw_lyrics_column(
                 if active_changed {
                     ui.data_mut(|d| d.insert_temp(prev_id, active));
                 }
+                // Scrolling by hand pauses auto-follow, so the next line doesn't pull the view back.
+                let hold_id = ui.id().with((&track_key, "lyrics_hold_until"));
+                let hold: Option<f64> = ui.data(|d| d.get_temp(hold_id));
+                // The scroll area clears the wheel movement it uses, so read it first.
+                let (now, wheel) = ui.input(|i| (i.time, i.smooth_scroll_delta.y != 0.0));
+                let resumed = hold.is_some_and(|until| now >= until);
+                if resumed {
+                    ui.data_mut(|d| d.remove::<f64>(hold_id));
+                }
+                let follow = resumed || (active_changed && hold.is_none());
                 let mut requested_seek = None;
-                ScrollArea::vertical()
+                let scroll = ScrollArea::vertical()
                     .id_salt(&track_key)
                     .max_height(112.0)
                     .auto_shrink([false, false])
@@ -436,14 +475,23 @@ fn draw_lyrics_column(
                                     if resp.clicked() {
                                         requested_seek = Some(line.time_secs.max(0.0));
                                     }
-                                    if is_active && active_changed {
+                                    if is_active && follow {
                                         resp.scroll_to_me(Some(egui::Align::Center));
                                     }
                                     ui.add_space(2.0);
                                 }
                             });
                     });
+                let scrolled = ui.input(|i| {
+                    let inside = |pos: Option<Pos2>| pos.is_some_and(|p| scroll.inner_rect.contains(p));
+                    let drag = i.pointer.is_decidedly_dragging() && inside(i.pointer.press_origin());
+                    (wheel && inside(i.pointer.hover_pos())) || drag
+                });
+                if scrolled {
+                    ui.data_mut(|d| d.insert_temp(hold_id, now + LYRICS_HOLD_SECS));
+                }
                 if let Some(target) = requested_seek {
+                    ui.data_mut(|d| d.remove::<f64>(hold_id));
                     seek_to(st, target);
                 }
             } else if let Some(plain) = st.lyrics.plain_lyrics.as_ref().filter(|_| matching_lyrics) {
@@ -466,6 +514,10 @@ fn draw_lyrics_column(
 
 fn seek_to(st: &mut SharedState, target: f64) {
     st.start_media_seek(target);
+    // Tests must not touch the music playing on this computer.
+    if cfg!(test) {
+        return;
+    }
     std::thread::spawn(move || platform::send_media_command(MediaCommand::SeekTo(target)));
 }
 
@@ -482,4 +534,133 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::state::LyricLine;
+    use egui::{Event, PointerButton, Rect};
+    use std::sync::{Arc, Mutex};
+
+    struct Tab {
+        ctx: egui::Context,
+        state: AppStateHandle,
+        time: f64,
+    }
+
+    impl Tab {
+        fn new() -> Self {
+            let mut st = SharedState::new(AppConfig {
+                lyrics_only: true,
+                reduce_motion: true,
+                ..Default::default()
+            });
+            st.media.title = "Song".into();
+            st.media.artist = "Artist".into();
+            st.media.duration_secs = 400.0;
+            // Paused, so the position only changes when the test sets it.
+            st.media.status = PlaybackStatus::Paused;
+            st.lyrics.track_key = st.media.track_key();
+            st.lyrics.synced_lines = (0..40)
+                .map(|i| LyricLine {
+                    time_secs: i as f64 * 10.0,
+                    text: format!("line {i}"),
+                    word_times: Vec::new(),
+                    end_secs: None,
+                })
+                .collect();
+            let ctx = egui::Context::default();
+            crate::install_modern_fonts(&ctx);
+            Self { ctx, state: Arc::new(Mutex::new(st)), time: 0.0 }
+        }
+
+        /// Draws one frame and returns where the given line was drawn.
+        fn frame(&mut self, events: Vec<Event>, line: usize) -> Rect {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let out = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut st = self.state.lock().unwrap();
+                    let pal = ThemePalette::from_config(
+                        st.config.theme,
+                        st.config.pastel_palette,
+                        &st.config.custom_theme,
+                    );
+                    draw_media_tab(ui, &mut st, &self.state, &pal, None);
+                });
+            });
+            let wanted = format!("line {line}");
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == wanted => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("the line should be drawn")
+        }
+
+        fn settle(&mut self, line: usize) -> f32 {
+            for _ in 0..30 {
+                self.frame(vec![], line);
+            }
+            self.frame(vec![], line).center().y
+        }
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn dragging_lyrics_scrolls_and_pauses_following() {
+        let mut tab = Tab::new();
+        tab.state.lock().unwrap().media.position_secs = 200.0;
+        let start = tab.settle(20);
+        let from = Pos2::new(40.0, start);
+
+        tab.frame(vec![Event::PointerMoved(from), button(from, true)], 20);
+        for step in 1..=5 {
+            tab.frame(vec![Event::PointerMoved(from - Vec2::new(0.0, step as f32 * 8.0))], 20);
+        }
+        let end = from - Vec2::new(0.0, 40.0);
+        let dragged = tab.frame(vec![button(end, false)], 20).center().y;
+        assert!((dragged - (start - 40.0)).abs() < 3.0, "{start} -> {dragged}");
+        // A drag is not a click.
+        assert_eq!(tab.state.lock().unwrap().media.position_secs, 200.0);
+
+        // The next line must not pull the view back yet.
+        tab.state.lock().unwrap().media.position_secs = 210.0;
+        tab.frame(vec![Event::PointerGone], 21);
+        let held = tab.settle(21);
+        assert!(held < start - 10.0, "followed too early: {held}");
+        // After the pause it follows the song again.
+        tab.time += LYRICS_HOLD_SECS;
+        let followed = tab.settle(21);
+        assert!((followed - start).abs() < 3.0, "{start} vs {followed}");
+    }
+
+    #[test]
+    fn clicking_a_line_seeks_to_it() {
+        let mut tab = Tab::new();
+        tab.state.lock().unwrap().media.position_secs = 200.0;
+        tab.settle(20);
+        let target = tab.frame(vec![], 22).center();
+        tab.frame(vec![Event::PointerMoved(target), button(target, true)], 22);
+        tab.frame(vec![button(target, false)], 22);
+        assert_eq!(tab.state.lock().unwrap().media.position_secs, 220.0);
+    }
 }

@@ -16,13 +16,14 @@ pub enum HudTab {
     Widgets,
     Launcher,
     Downloads,
+    Recording,
     Agents,
     Notifications,
     Settings,
 }
 
 impl HudTab {
-    pub const ALL: [HudTab; 10] = [
+    pub const ALL: [HudTab; 11] = [
         HudTab::Media,
         HudTab::Controls,
         HudTab::Shelf,
@@ -30,6 +31,7 @@ impl HudTab {
         HudTab::Widgets,
         HudTab::Launcher,
         HudTab::Downloads,
+        HudTab::Recording,
         HudTab::Agents,
         HudTab::Notifications,
         HudTab::Settings,
@@ -44,6 +46,7 @@ impl HudTab {
             HudTab::Widgets => "Widgets",
             HudTab::Launcher => "Apps",
             HudTab::Downloads => "Downloads",
+            HudTab::Recording => "Record",
             HudTab::Agents => "Agents",
             HudTab::Notifications => "Alerts",
             HudTab::Settings => "Style",
@@ -55,6 +58,10 @@ impl HudTab {
 pub struct LyricLine {
     pub time_secs: f64,
     pub text: String,
+    /// When each word of `text` starts. Empty unless the lyrics have word-by-word timing.
+    pub word_times: Vec<f64>,
+    /// When the last word ends, if the lyrics say so.
+    pub end_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,13 +75,16 @@ pub struct LyricsState {
 }
 
 impl LyricsState {
+    /// Lines change this much early, so they can be read as they are sung.
+    pub const LEAD_SECS: f64 = 0.15;
+
     pub fn active_line_index(&self, pos_secs: f64) -> Option<usize> {
         if self.synced_lines.is_empty() {
             return None;
         }
         let mut idx = None;
         for (i, line) in self.synced_lines.iter().enumerate() {
-            if line.time_secs <= pos_secs + 0.15 {
+            if line.time_secs <= pos_secs + Self::LEAD_SECS {
                 idx = Some(i);
             } else {
                 break;
@@ -176,6 +186,18 @@ pub struct PerfState {
     pub ram_history: VecDeque<f32>,
     pub network_rx_bps: f64,
     pub network_tx_bps: f64,
+    /// Bits per second, newest last.
+    pub network_rx_history: VecDeque<f32>,
+    pub network_tx_history: VecDeque<f32>,
+    /// Only filled while the Disks widget is on the dashboard.
+    pub disks: Vec<DiskUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiskUsage {
+    pub name: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
 }
 
 impl Default for PerfState {
@@ -193,6 +215,9 @@ impl Default for PerfState {
             ram_history: VecDeque::with_capacity(48),
             network_rx_bps: 0.0,
             network_tx_bps: 0.0,
+            network_rx_history: VecDeque::with_capacity(48),
+            network_tx_history: VecDeque::with_capacity(48),
+            disks: Vec::new(),
         }
     }
 }
@@ -259,6 +284,105 @@ impl FocusState {
         let m = self.remaining_secs / 60;
         let s = self.remaining_secs % 60;
         format!("{:02}:{:02}", m, s)
+    }
+}
+
+/// The Timer widget: a plain countdown, separate from the focus timer.
+#[derive(Debug, Clone, Default)]
+pub struct Countdown {
+    /// The full length, for the progress bar.
+    pub total: Duration,
+    /// Time left while paused. Ignored while running.
+    pub paused_left: Duration,
+    /// When it finishes; `None` while paused or not set.
+    pub ends_at: Option<Instant>,
+}
+
+impl Countdown {
+    const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+
+    pub fn running(&self) -> bool {
+        self.ends_at.is_some()
+    }
+
+    pub fn left(&self, now: Instant) -> Duration {
+        match self.ends_at {
+            Some(end) => end.saturating_duration_since(now),
+            None => self.paused_left,
+        }
+    }
+
+    pub fn progress(&self, now: Instant) -> f32 {
+        if self.total.is_zero() {
+            return 0.0;
+        }
+        (1.0 - self.left(now).as_secs_f32() / self.total.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    pub fn add(&mut self, delta: Duration, now: Instant) {
+        if let Some(end) = self.ends_at {
+            let current = end.saturating_duration_since(now);
+            let new_left = current.saturating_add(delta).min(Self::MAX_DURATION);
+            self.ends_at = Some(now + new_left);
+            if current.is_zero() {
+                self.total = new_left;
+            } else {
+                let added = new_left.saturating_sub(current);
+                self.total = self.total.saturating_add(added).min(Self::MAX_DURATION);
+            }
+        } else {
+            let current = self.paused_left;
+            let new_left = current.saturating_add(delta).min(Self::MAX_DURATION);
+            self.paused_left = new_left;
+            if current.is_zero() {
+                self.total = new_left;
+            } else {
+                let added = new_left.saturating_sub(current);
+                self.total = self.total.saturating_add(added).min(Self::MAX_DURATION);
+            }
+        }
+    }
+
+    pub fn toggle(&mut self, now: Instant) {
+        if let Some(end) = self.ends_at {
+            self.paused_left = end.saturating_duration_since(now);
+            self.ends_at = None;
+        } else if !self.paused_left.is_zero() {
+            self.ends_at = Some(now + self.paused_left);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.total = Duration::ZERO;
+        self.paused_left = Duration::ZERO;
+        self.ends_at = None;
+    }
+
+    pub fn take_finished(&mut self, now: Instant) -> bool {
+        if self.ends_at.is_some_and(|end| now >= end) {
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn format(&self, now: Instant) -> String {
+        let left = self.left(now);
+        // Round up so a fresh 5 min timer shows 05:00 and 00:00 only appears when finished.
+        let secs = if left.is_zero() {
+            0
+        } else {
+            left.as_secs() + u64::from(left.subsec_nanos() > 0)
+        };
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        let rem_secs = secs % 60;
+        if hours > 0 {
+            format!("{hours}:{mins:02}:{rem_secs:02}")
+        } else {
+            format!("{mins:02}:{rem_secs:02}")
+        }
     }
 }
 
@@ -486,6 +610,11 @@ pub struct SharedState {
     pending_media_seek: Option<(f64, Instant)>,
     pub album_art: AlbumArtState,
     pub lyrics: LyricsState,
+    pub countdown: Countdown,
+    pub recording: crate::services::recorder::RecordingState,
+    pub calendar: crate::services::calendar::CalendarState,
+    /// The clock in the collapsed notch was clicked; open the month view.
+    pub calendar_requested: bool,
     pub shelf_files: Vec<ShelfFile>,
     pub downloads: Vec<crate::services::downloads::DownloadItem>,
     pub agents: Vec<crate::services::agents::AgentEntry>,
@@ -527,6 +656,10 @@ impl SharedState {
             pending_media_seek: None,
             album_art: AlbumArtState::default(),
             lyrics: LyricsState::default(),
+            countdown: Countdown::default(),
+            recording: Default::default(),
+            calendar: Default::default(),
+            calendar_requested: false,
             shelf_files: Vec::new(),
             downloads: Vec::new(),
             agents: Vec::new(),
@@ -880,9 +1013,9 @@ mod tests {
     fn lyrics_active_line_lookup() {
         let state = LyricsState {
             synced_lines: vec![
-                LyricLine { time_secs: 5.0, text: "A".into() },
-                LyricLine { time_secs: 10.0, text: "B".into() },
-                LyricLine { time_secs: 20.0, text: "C".into() },
+                LyricLine { time_secs: 5.0, text: "A".into(), word_times: Vec::new(), end_secs: None },
+                LyricLine { time_secs: 10.0, text: "B".into(), word_times: Vec::new(), end_secs: None },
+                LyricLine { time_secs: 20.0, text: "C".into(), word_times: Vec::new(), end_secs: None },
             ],
             ..Default::default()
         };
@@ -1104,5 +1237,65 @@ mod tests {
         c.osd = None;
         c.apply_volume_reading(60, true, false, t0 + Duration::from_secs(7));
         assert!(c.osd.is_none());
+    }
+
+    #[test]
+    fn countdown_add_toggle_reset_finish_and_format() {
+        let t0 = Instant::now();
+        let mut cd = Countdown::default();
+        assert!(!cd.running());
+        assert_eq!(cd.left(t0), Duration::ZERO);
+        assert_eq!(cd.format(t0), "00:00");
+
+        // Toggle with nothing set does nothing.
+        cd.toggle(t0);
+        assert!(!cd.running());
+
+        // Add 5 min while paused.
+        cd.add(Duration::from_secs(5 * 60), t0);
+        assert!(!cd.running());
+        assert_eq!(cd.total, Duration::from_secs(300));
+        assert_eq!(cd.left(t0), Duration::from_secs(300));
+        assert_eq!(cd.format(t0), "05:00");
+
+        // Start, advance 100 ms: rounds up to 05:00.
+        cd.toggle(t0);
+        assert!(cd.running());
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(cd.format(t1), "05:00");
+        let t2 = t0 + Duration::from_secs(1);
+        assert_eq!(cd.format(t2), "04:59");
+
+        // Add 1 min while running: grows both left and total.
+        cd.add(Duration::from_secs(60), t2);
+        assert_eq!(cd.left(t2), Duration::from_secs(359));
+        assert_eq!(cd.total, Duration::from_secs(360));
+        assert_eq!(cd.format(t2), "05:59");
+
+        // Pause and resume.
+        cd.toggle(t2);
+        assert!(!cd.running());
+        let t3 = t2 + Duration::from_secs(30);
+        assert_eq!(cd.left(t3), Duration::from_secs(359));
+        cd.toggle(t3);
+        assert!(cd.running());
+
+        // Finish and take_finished returns true once.
+        let t_done = t3 + Duration::from_secs(359);
+        assert!(!cd.take_finished(t3 + Duration::from_secs(358)));
+        assert!(cd.take_finished(t_done));
+        assert!(!cd.take_finished(t_done));
+        assert!(!cd.running());
+        assert_eq!(cd.format(t_done), "00:00");
+        assert_eq!(cd.total, Duration::ZERO);
+
+        // Max 24 h cap and H:MM:SS formatting.
+        cd.add(Duration::from_secs(25 * 3600), t_done);
+        assert_eq!(cd.left(t_done), Duration::from_secs(24 * 3600));
+        assert_eq!(cd.format(t_done), "24:00:00");
+
+        cd.reset();
+        assert_eq!(cd.left(t_done), Duration::ZERO);
+        assert_eq!(cd.total, Duration::ZERO);
     }
 }

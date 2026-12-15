@@ -172,6 +172,23 @@ fn default_media_right() -> MediaRightSlot {
     MediaRightSlot::Visualizer
 }
 
+/// What the collapsed notch shows next to the album art while music plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MediaText {
+    #[default]
+    Title,
+    Lyrics,
+}
+
+impl MediaText {
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaText::Title => "Title",
+            MediaText::Lyrics => "Lyrics",
+        }
+    }
+}
+
 fn default_media_blur_pct() -> f32 {
     80.0
 }
@@ -218,6 +235,7 @@ pub struct EnabledTabs {
     pub widgets: bool,
     pub launcher: bool,
     pub downloads: bool,
+    pub recording: bool,
     pub agents: bool,
     pub notifications: bool,
 }
@@ -234,6 +252,7 @@ struct StoredEnabledTabs {
     focus: Option<bool>,
     launcher: Option<bool>,
     downloads: Option<bool>,
+    recording: Option<bool>,
     agents: Option<bool>,
     notifications: Option<bool>,
 }
@@ -250,6 +269,7 @@ impl From<StoredEnabledTabs> for EnabledTabs {
                 .unwrap_or_else(|| stored.perf.unwrap_or(true) || stored.focus.unwrap_or(true)),
             launcher: stored.launcher.unwrap_or(true),
             downloads: stored.downloads.unwrap_or(true),
+            recording: stored.recording.unwrap_or(true),
             agents: stored.agents.unwrap_or(true),
             notifications: stored.notifications.unwrap_or(true),
         }
@@ -263,7 +283,7 @@ impl Default for EnabledTabs {
 }
 
 impl EnabledTabs {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
 
     pub fn is_enabled(&self, tab: crate::state::HudTab) -> bool {
         match tab {
@@ -274,6 +294,7 @@ impl EnabledTabs {
             crate::state::HudTab::Widgets => self.widgets,
             crate::state::HudTab::Launcher => self.launcher,
             crate::state::HudTab::Downloads => self.downloads,
+            crate::state::HudTab::Recording => self.recording,
             crate::state::HudTab::Agents => self.agents,
             crate::state::HudTab::Notifications => self.notifications,
             crate::state::HudTab::Settings => false,
@@ -312,19 +333,27 @@ pub enum WidgetKind {
     Photos,
     Batteries,
     CallTimer,
+    Calendar,
+    Disks,
+    Network,
+    Timer,
 }
 
 impl WidgetKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 15] = [
         Self::Clock,
+        Self::Calendar,
         Self::WorldClock,
         Self::Weather,
         Self::Todo,
         Self::Photos,
         Self::Batteries,
+        Self::Timer,
         Self::FocusTimer,
         Self::CallTimer,
         Self::Performance,
+        Self::Disks,
+        Self::Network,
         Self::Calculator,
         Self::Ping,
     ];
@@ -342,8 +371,19 @@ impl WidgetKind {
             Self::Todo => "To-do",
             Self::Photos => "Photos",
             Self::Batteries => "Batteries",
+            Self::Calendar => "Calendar",
+            Self::Disks => "Disks",
+            Self::Network => "Network",
+            Self::Timer => "Timer",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldClock {
+    pub label: String,
+    /// `Europe/London` or `UTC+05:30`.
+    pub zone: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,10 +397,16 @@ pub struct WidgetTodo {
 pub struct WidgetConfig {
     pub layout: Vec<WidgetKind>,
     pub ping_target: IpAddr,
-    pub world_clock_offset_minutes: i32,
-    pub world_clock_label: String,
+    /// The single clock older versions had; `migrate` moves it to `world_clocks`.
+    #[serde(skip_serializing)]
+    world_clock_offset_minutes: i32,
+    #[serde(skip_serializing)]
+    world_clock_label: String,
+    pub world_clocks: Vec<WorldClock>,
     pub todo: Vec<WidgetTodo>,
     pub photo_path: String,
+    /// ICS files and web addresses.
+    pub calendars: Vec<String>,
 }
 
 impl Default for WidgetConfig {
@@ -375,8 +421,27 @@ impl Default for WidgetConfig {
             ping_target: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
             world_clock_offset_minutes: 0,
             world_clock_label: String::new(),
+            world_clocks: Vec::new(),
             todo: Vec::new(),
             photo_path: String::new(),
+            calendars: Vec::new(),
+        }
+    }
+}
+
+impl WidgetConfig {
+    pub const MAX_WORLD_CLOCKS: usize = 4;
+
+    fn migrate(&mut self) {
+        let offset = std::mem::take(&mut self.world_clock_offset_minutes);
+        let label = std::mem::take(&mut self.world_clock_label);
+        if self.world_clocks.is_empty() && (offset != 0 || !label.trim().is_empty()) {
+            let zone = crate::services::world_clock::format_utc_offset(offset.clamp(-720, 840));
+            let label = Some(label.trim().to_owned()).filter(|l| !l.is_empty());
+            self.world_clocks.push(WorldClock {
+                label: label.unwrap_or_else(|| zone.clone()),
+                zone,
+            });
         }
     }
 }
@@ -447,6 +512,10 @@ pub struct AppConfig {
     pub capture_shortcut: crate::commands::hotkey::Hotkey,
     pub capture_save_without_asking: bool,
     pub capture_folder: String,
+    /// Where recordings are saved. Empty for Videos/Recordings.
+    pub recording_folder: String,
+    pub record_system_sound: bool,
+    pub record_microphone: bool,
     pub browser_auto_hide: bool,
     pub browser_bar_length: f32,
     pub browser_bar_color: Option<[u8; 3]>,
@@ -473,6 +542,9 @@ pub struct AppConfig {
     pub compact_right: NotchSlot,
     #[serde(default = "default_media_right")]
     pub compact_media_right: MediaRightSlot,
+    pub compact_media_text: MediaText,
+    /// Most words shown at once when the collapsed notch shows lyrics.
+    pub compact_lyrics_words: u8,
     #[serde(default)]
     pub us_date_format: bool,
     #[serde(default = "default_true")]
@@ -481,6 +553,8 @@ pub struct AppConfig {
     pub media_blur_pct: f32,
     #[serde(default = "default_true")]
     pub show_lyrics: bool,
+    /// The Media tab shows only the lyrics, across its full width.
+    pub lyrics_only: bool,
     #[serde(default)]
     pub media_player_filter: Vec<String>,
     #[serde(default)]
@@ -522,6 +596,9 @@ impl Default for AppConfig {
             capture_shortcut: Default::default(),
             capture_save_without_asking: false,
             capture_folder: String::new(),
+            recording_folder: String::new(),
+            record_system_sound: true,
+            record_microphone: false,
             browser_auto_hide: true,
             browser_bar_length: 200.0,
             browser_bar_color: None,
@@ -541,10 +618,13 @@ impl Default for AppConfig {
             compact_left: NotchSlot::Time,
             compact_right: NotchSlot::Weather,
             compact_media_right: MediaRightSlot::Visualizer,
+            compact_media_text: MediaText::Title,
+            compact_lyrics_words: 3,
             us_date_format: false,
             media_ambient_color: true,
             media_blur_pct: 80.0,
             show_lyrics: true,
+            lyrics_only: false,
             media_player_filter: Vec::new(),
             settings_light_mode: false,
             enabled_tabs: EnabledTabs::default(),
@@ -694,10 +774,16 @@ pub fn config_path() -> PathBuf {
 }
 
 impl AppConfig {
+    /// Whether anything on screen can show lyrics.
+    pub fn wants_lyrics(&self) -> bool {
+        self.show_lyrics || self.compact_media_text == MediaText::Lyrics
+    }
+
     pub fn load() -> Self {
         let path = config_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+                cfg.widgets.migrate();
                 return cfg;
             }
         }
@@ -787,5 +873,22 @@ mod tests {
         let serialized = serde_json::to_string(&config).unwrap();
         let restored: AppConfig = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored.widgets.ping_target, config.widgets.ping_target);
+    }
+
+    #[test]
+    fn old_world_clock_moves_to_the_list() {
+        let mut old: WidgetConfig = serde_json::from_str(
+            r#"{"world_clock_offset_minutes":330,"world_clock_label":"Delhi"}"#,
+        )
+        .unwrap();
+        old.migrate();
+        assert_eq!(old.world_clocks[0].label, "Delhi");
+        assert_eq!(old.world_clocks[0].zone, "UTC+05:30");
+        // Removing it must not bring it back.
+        old.world_clocks.clear();
+        let mut saved: WidgetConfig =
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        saved.migrate();
+        assert!(saved.world_clocks.is_empty());
     }
 }

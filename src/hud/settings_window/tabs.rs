@@ -123,6 +123,17 @@ pub(super) fn draw(
         ui,
         pal,
         highlight,
+        "tab_recording",
+        Icon::Video,
+        "Recording",
+        "Record the screen with sound",
+        &mut st.config.enabled_tabs.recording,
+    );
+    hairline(ui, pal);
+    changed |= tab_row(
+        ui,
+        pal,
+        highlight,
         "tab_agents",
         Icon::Terminal,
         "AI Agents",

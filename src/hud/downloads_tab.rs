@@ -168,13 +168,13 @@ fn draw_download_row(
                 }
 
                 let size_str = match item.total_bytes {
-                    Some(t) => format!("{} / {}", fmt_size(item.size_bytes), fmt_size(t)),
-                    None => fmt_size(item.size_bytes),
+                    Some(t) => format!("{} / {}", widgets::fmt_size(item.size_bytes), widgets::fmt_size(t)),
+                    None => widgets::fmt_size(item.size_bytes),
                 };
                 let meta = if item.status == DownloadStatus::Paused {
                     format!("Paused · {size_str}")
                 } else if item.speed_bps > 0 {
-                    format!("{}/s · {size_str}", fmt_size(item.speed_bps))
+                    format!("{}/s · {size_str}", widgets::fmt_size(item.speed_bps))
                 } else {
                     format!("{} · {size_str}", item.browser)
                 };
@@ -226,18 +226,6 @@ fn draw_status_dot(ui: &mut Ui, status: DownloadStatus, pal: &ThemePalette, time
         DownloadStatus::Paused => {
             painter.circle_filled(center, 3.0, pal.warning);
         }
-    }
-}
-
-fn fmt_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.1}G", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    } else if bytes >= 1024 * 1024 {
-        format!("{:.1}M", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.0}K", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes}B")
     }
 }
 

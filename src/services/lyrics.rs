@@ -1,5 +1,5 @@
 use crate::config::cache_dir;
-use crate::state::{AppStateHandle, LyricLine};
+use crate::state::{AppStateHandle, LyricLine, LyricsState};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
@@ -85,16 +85,145 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
             }
         }
         if !timestamps.is_empty() {
+            let (text, word_times, end_secs) = parse_word_tags(rest);
+            // Word times only fit the line they were written for, not its repeats.
+            let timed = timestamps.len() == 1;
             for t in timestamps {
                 lines.push(LyricLine {
                     time_secs: t,
-                    text: rest.to_string(),
+                    text: text.clone(),
+                    word_times: if timed { word_times.clone() } else { Vec::new() },
+                    end_secs: end_secs.filter(|_| timed),
                 });
             }
         }
     }
     lines.sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
     lines
+}
+
+/// Splits enhanced LRC text (`<00:12.00>When <00:12.50>the`) into plain text, the start of each
+/// word, and the end of the last one. Text without word tags comes back unchanged.
+fn parse_word_tags(raw: &str) -> (String, Vec<f64>, Option<f64>) {
+    let mut text = String::new();
+    let mut tags: Vec<(usize, f64)> = Vec::new();
+    let mut rest = raw;
+    while let Some(open) = rest.find('<') {
+        let tag = rest[open + 1..]
+            .find('>')
+            .and_then(|len| Some((len, parse_lrc_timestamp(&rest[open + 1..open + 1 + len])?)));
+        if let Some((len, secs)) = tag {
+            text.push_str(&rest[..open]);
+            tags.push((text.len(), secs));
+            rest = &rest[open + len + 2..];
+        } else {
+            text.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+        }
+    }
+    text.push_str(rest);
+    if tags.is_empty() {
+        return (text, Vec::new(), None);
+    }
+
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut times = Vec::with_capacity(words.len());
+    for word in &words {
+        // The last tag before a word starts it; later tags inside it are syllables.
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        match tags.iter().rev().find(|(at, _)| *at <= start) {
+            Some((_, secs)) => times.push(*secs),
+            None => break,
+        }
+    }
+    if times.len() != words.len() || times.windows(2).any(|w| w[1] < w[0]) {
+        times.clear();
+    }
+    let end = tags
+        .last()
+        .filter(|(at, secs)| {
+            *at >= text.trim_end().len() && times.last().is_some_and(|last| secs >= last)
+        })
+        .map(|(_, secs)| *secs);
+    (words.join(" "), times, end)
+}
+
+/// The few words of a lyric line that the collapsed notch shows at one moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LyricGroup {
+    /// Line and group number, so a repeated phrase still counts as a change.
+    pub key: (usize, usize),
+    pub text: String,
+    /// How many characters have been sung so far, when the lyrics time each word.
+    pub sung_chars: Option<f32>,
+}
+
+/// Picks the words to show at `pos_secs`, at most `per_group` at a time. Returns `None` before
+/// the first line and during instrumental breaks.
+pub fn group_at(lyrics: &LyricsState, pos_secs: f64, per_group: usize) -> Option<LyricGroup> {
+    let index = lyrics.active_line_index(pos_secs)?;
+    let line = &lyrics.synced_lines[index];
+    let words: Vec<&str> = line.text.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    // Lines switch slightly early, so the words in them must too.
+    let pos = pos_secs + LyricsState::LEAD_SECS;
+    let next = lyrics
+        .synced_lines
+        .get(index + 1)
+        .map_or(f64::INFINITY, |l| l.time_secs);
+
+    let timed = line.word_times.len() == words.len();
+    let (starts, end) = if timed {
+        let last = line.word_times[words.len() - 1];
+        let end = line.end_secs.unwrap_or_else(|| (last + 0.6).min(next.max(last)));
+        (line.word_times.clone(), end)
+    } else {
+        // Without word times, share the line's time out by word length. Lines often end well
+        // before the next one starts, so don't stretch them over a long gap.
+        let span = (next - line.time_secs).clamp(0.0, words.len() as f64 * 0.6 + 0.4);
+        let length = |w: &str| w.chars().count() as f64 + 1.0;
+        let total: f64 = words.iter().map(|w| length(w)).sum();
+        let mut at = line.time_secs;
+        let starts = words
+            .iter()
+            .map(|w| {
+                let start = at;
+                at += span * length(w) / total;
+                start
+            })
+            .collect();
+        (starts, at)
+    };
+
+    // Even groups: five words at up to four a time are 2 + 3, not 4 + 1.
+    let groups = words.len().div_ceil(per_group.max(1));
+    let bound = |g: usize| g * words.len() / groups;
+    let current = starts.iter().rposition(|t| *t <= pos).unwrap_or(0);
+    let group = (0..groups).rfind(|g| bound(*g) <= current).unwrap_or(0);
+    let range = bound(group)..bound(group + 1);
+
+    let sung_chars = timed.then(|| {
+        let mut sung = 0.0;
+        for i in range.clone() {
+            let until = starts.get(i + 1).copied().unwrap_or(end);
+            // The space after a word belongs to it, except at the end of the group.
+            let chars = words[i].chars().count() + usize::from(i + 1 < range.end);
+            let done = if pos >= until {
+                1.0
+            } else {
+                ((pos - starts[i]) / (until - starts[i]).max(0.01)).clamp(0.0, 1.0)
+            };
+            sung += chars as f32 * done as f32;
+        }
+        sung
+    });
+    Some(LyricGroup {
+        key: (index, group),
+        text: words[range].join(" "),
+        sung_chars,
+    })
 }
 
 fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
@@ -300,6 +429,55 @@ mod tests {
         assert!((lines[1].time_secs - 12.5).abs() < 0.01);
         assert_eq!(lines[2].text, "Repeated chorus");
         assert!((lines[2].time_secs - 62.0).abs() < 0.01);
+    }
+
+    fn lyrics(raw: &str) -> LyricsState {
+        LyricsState {
+            synced_lines: parse_lrc(raw),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reads_word_times_and_strips_their_tags() {
+        let lines = parse_lrc(
+            "[00:10.00] <00:10.00> Hel<00:10.20>lo <00:10.50> big <00:11.00> world <00:12.00>\n\
+             [00:20.00]I <3 you\n",
+        );
+        assert_eq!(lines[0].text, "Hello big world");
+        assert_eq!(lines[0].word_times, [10.0, 10.5, 11.0]);
+        assert_eq!(lines[0].end_secs, Some(12.0));
+        assert_eq!(lines[1].text, "I <3 you");
+        assert!(lines[1].word_times.is_empty());
+        // Broken word times fall back to plain line timing.
+        let lines = parse_lrc("[00:10.00]Oh <00:12.00>my <00:11.00>word");
+        assert_eq!(lines[0].text, "Oh my word");
+        assert!(lines[0].word_times.is_empty());
+    }
+
+    #[test]
+    fn splits_a_line_into_even_groups_in_order() {
+        let st = lyrics("[00:10.00]one two three four five\n[00:13.00]\n[00:20.00]last line here");
+        let text = |pos, per| group_at(&st, pos, per).map(|g| g.text);
+        assert_eq!(text(5.0, 4), None);
+        assert_eq!(text(10.0, 4).unwrap(), "one two");
+        assert_eq!(text(12.7, 4).unwrap(), "three four five");
+        assert_eq!(text(15.0, 4), None);
+        // The last line has no next line to end it.
+        assert_eq!(text(20.0, 2).unwrap(), "last");
+        assert_eq!(text(500.0, 2).unwrap(), "line here");
+        assert!(group_at(&st, 10.0, 3).unwrap().sung_chars.is_none());
+    }
+
+    #[test]
+    fn word_times_fill_the_group_as_it_is_sung() {
+        let st = lyrics("[00:10.00]<00:10.00>ab <00:11.00>cd <00:12.00>ef <00:13.00>gh<00:14.00>");
+        let at = |pos: f64| group_at(&st, pos - LyricsState::LEAD_SECS, 2).unwrap();
+        assert_eq!(at(10.5).text, "ab cd");
+        assert!((at(10.5).sung_chars.unwrap() - 1.5).abs() < 0.01);
+        assert!((at(11.5).sung_chars.unwrap() - 4.0).abs() < 0.01);
+        assert_eq!(at(12.0).text, "ef gh");
+        assert!((at(20.0).sung_chars.unwrap() - 5.0).abs() < 0.01);
     }
 
     #[test]

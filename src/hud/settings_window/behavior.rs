@@ -1,9 +1,13 @@
 use super::*;
 
+/// The system folder dialog, open on another thread.
+type FolderPicker = Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>;
+
 /// Work the screen-capture settings have running in the background.
 #[derive(Default)]
 pub(super) struct CaptureUi {
-    folder_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    screenshot_folder: FolderPicker,
+    recording_folder: FolderPicker,
     #[cfg(any(windows, target_os = "linux"))]
     recorder: Option<crate::commands::hotkey::Recorder>,
 }
@@ -25,6 +29,73 @@ impl CaptureUi {
     }
 }
 
+struct FolderSetting {
+    id: &'static str,
+    title: &'static str,
+    default_name: &'static str,
+    chosen: fn(&mut AppConfig) -> &mut String,
+    resolve: fn(&str) -> std::path::PathBuf,
+}
+
+/// Shows where files are saved, with buttons to open, reset and choose the folder.
+fn folder_row(
+    ui: &mut Ui,
+    st: &mut SharedState,
+    pal: &SettingsPalette,
+    highlight: Option<(&'static str, Instant)>,
+    picker: &mut FolderPicker,
+    setting: FolderSetting,
+) {
+    if let Some(rx) = picker.as_ref() {
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                *(setting.chosen)(&mut st.config) = path.to_string_lossy().into_owned();
+                st.config.save();
+                *picker = None;
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => *picker = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    let chosen = (setting.chosen)(&mut st.config).clone();
+    let shown = if chosen.is_empty() { setting.default_name } else { &chosen };
+    setting_row(ui, pal, highlight, setting.id, setting.title, Some(shown), |ui| {
+        let picking = picker.is_some();
+        let open = widgets::icon_btn(
+            ui,
+            Icon::Folder,
+            20.0,
+            Color32::TRANSPARENT,
+            pal.text_secondary,
+            "Open folder",
+        );
+        if open.clicked() {
+            let folder = (setting.resolve)(&chosen);
+            // It may not exist before the first file is saved.
+            match std::fs::create_dir_all(&folder) {
+                Ok(()) => platform::open_path_or_url(&folder.to_string_lossy()),
+                Err(err) => st.set_status(format!("Couldn't open the folder: {err}")),
+            }
+        }
+        if !picking && reset_button(ui, pal, (setting.chosen)(&mut st.config), String::new()) {
+            st.config.save();
+        }
+        if ui
+            .add_enabled(!picking, egui::Button::new("Choose…"))
+            .clicked()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *picker = Some(rx);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let picked = rfd::FileDialog::new().pick_folder();
+                let _ = tx.send(picked);
+                ctx.request_repaint();
+            });
+        }
+    });
+}
+
 pub(super) fn draw(
     ui: &mut Ui,
     st: &mut SharedState,
@@ -34,20 +105,6 @@ pub(super) fn draw(
     pal: &SettingsPalette,
     highlight: Option<(&'static str, Instant)>,
 ) {
-    let capture_folder_rx = &mut capture.folder_rx;
-    if let Some(rx) = capture_folder_rx.as_ref() {
-        match rx.try_recv() {
-            Ok(Some(path)) => {
-                st.config.capture_folder = path.to_string_lossy().into_owned();
-                st.config.save();
-                *capture_folder_rx = None;
-            }
-            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                *capture_folder_rx = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-    }
     page_header(
         ui,
         pal,
@@ -131,52 +188,32 @@ pub(super) fn draw(
     ) {
         st.config.save();
     }
-    let folder_desc = if st.config.capture_folder.is_empty() {
-        "Pictures/Screenshots".to_owned()
-    } else {
-        st.config.capture_folder.clone()
-    };
-    setting_row(
+    folder_row(
         ui,
+        st,
         pal,
         highlight,
-        "capture_folder",
-        "Screenshot folder",
-        Some(&folder_desc),
-        |ui| {
-            let picking = capture_folder_rx.is_some();
-            let open = widgets::icon_btn(
-                ui,
-                Icon::Folder,
-                20.0,
-                Color32::TRANSPARENT,
-                pal.text_secondary,
-                "Open folder",
-            );
-            if open.clicked() {
-                let folder = crate::hud::screen_search::screenshot_folder(&st.config.capture_folder);
-                // It may not exist before the first screenshot.
-                match std::fs::create_dir_all(&folder) {
-                    Ok(()) => platform::open_path_or_url(&folder.to_string_lossy()),
-                    Err(err) => st.set_status(format!("Couldn't open the folder: {err}")),
-                }
-            }
-            if !picking && reset_button(ui, pal, &mut st.config.capture_folder, String::new()) {
-                st.config.save();
-            }
-            if ui
-                .add_enabled(!picking, egui::Button::new("Choose…"))
-                .clicked()
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                *capture_folder_rx = Some(rx);
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let picked = rfd::FileDialog::new().pick_folder();
-                    let _ = tx.send(picked);
-                    ctx.request_repaint();
-                });
-            }
+        &mut capture.screenshot_folder,
+        FolderSetting {
+            id: "capture_folder",
+            title: "Screenshot folder",
+            default_name: "Pictures/Screenshots",
+            chosen: |config| &mut config.capture_folder,
+            resolve: crate::hud::screen_search::screenshot_folder,
+        },
+    );
+    folder_row(
+        ui,
+        st,
+        pal,
+        highlight,
+        &mut capture.recording_folder,
+        FolderSetting {
+            id: "recording_folder",
+            title: "Recordings folder",
+            default_name: "Videos/Recordings",
+            chosen: |config| &mut config.recording_folder,
+            resolve: crate::services::recorder::folder,
         },
     );
     subsection_header(ui, pal, "Interaction");

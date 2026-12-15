@@ -1,4 +1,6 @@
+mod calendar;
 mod data;
+mod meters;
 mod system;
 mod utility;
 
@@ -18,9 +20,19 @@ pub(super) struct DashboardUi {
     calculator: utility::Calculator,
     photos: data::Photos,
     ping: system::PingState,
+    month: Option<calendar::MonthView>,
 }
 
 impl DashboardUi {
+    pub fn open_month(&mut self) {
+        self.month = Some(calendar::MonthView::new(chrono::Local::now().date_naive()));
+        crate::services::calendar::refresh_if_stale();
+    }
+
+    pub fn close_month(&mut self) {
+        self.month = None;
+    }
+
     pub fn poll(&mut self, ctx: &egui::Context, config: &mut crate::config::AppConfig) {
         if self.photos.poll(ctx, &mut config.widgets) {
             config.save();
@@ -35,6 +47,12 @@ impl DashboardUi {
         pal: &ThemePalette,
         expanded: bool,
     ) -> bool {
+        if let Some(month_view) = &mut self.month {
+            if month_view.draw(ui, pal, &st.calendar, st.config.us_date_format) {
+                self.close_month();
+            }
+            return false;
+        }
         if st.config.widgets.layout.is_empty() {
             ui.add_space(46.0);
             return ui
@@ -72,6 +90,7 @@ impl DashboardUi {
     ) -> bool {
         let layout = st.config.widgets.layout.clone();
         let mut changed = false;
+        let mut open_calendar = false;
         ScrollArea::vertical()
             .id_salt("widget_grid")
             .max_height(GRID_HEIGHT)
@@ -94,6 +113,21 @@ impl DashboardUi {
                                 StrokeKind::Inside,
                             );
 
+                            let opens_calendar =
+                                matches!(kind, WidgetKind::Calendar | WidgetKind::Clock);
+                            if opens_calendar
+                                && ui
+                                    .interact(
+                                        rect,
+                                        ui.id().with(("open_cal", kind)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                open_calendar = true;
+                            }
+
                             let inner = rect.shrink(8.0);
                             let clip = ui.clip_rect().intersect(inner);
                             if clip.is_positive() {
@@ -104,6 +138,9 @@ impl DashboardUi {
                                         .layout(Layout::top_down(Align::Min)),
                                 );
                                 card_ui.set_clip_rect(clip);
+                                // Selectable text would take the clicks that open the calendar.
+                                card_ui.style_mut().interaction.selectable_labels =
+                                    !opens_calendar;
                                 card_ui.spacing_mut().item_spacing = vec2(5.0, 3.0);
                                 changed |= self.card(&mut card_ui, kind, st, handle, pal, expanded);
                             }
@@ -111,6 +148,9 @@ impl DashboardUi {
                     });
                 }
             });
+        if open_calendar {
+            self.open_month();
+        }
         changed
     }
 
@@ -136,7 +176,11 @@ impl DashboardUi {
             WidgetKind::FocusTimer => system::focus(ui, st, pal),
             WidgetKind::CallTimer => system::timer(ui, st, pal),
             WidgetKind::Clock => utility::clock(ui, pal, st.config.us_date_format),
-            WidgetKind::WorldClock => return utility::world_clock(ui, pal, &mut st.config.widgets),
+            WidgetKind::WorldClock => meters::world_clock(ui, pal, &st.config.widgets.world_clocks),
+            WidgetKind::Calendar => calendar::card(ui, pal, &st.calendar, st.config.us_date_format),
+            WidgetKind::Disks => meters::disks(ui, pal, &st.perf.disks),
+            WidgetKind::Network => meters::network(ui, pal, &st.perf),
+            WidgetKind::Timer => meters::timer(ui, pal, &mut st.countdown),
             WidgetKind::Todo => return utility::todo(ui, pal, &mut st.config.widgets),
             WidgetKind::Photos => {
                 return data::photos(ui, pal, &mut st.config.widgets, &mut self.photos)
@@ -147,5 +191,55 @@ impl DashboardUi {
             WidgetKind::Batteries => data::batteries(ui, pal, st.battery),
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use egui::{Event, PointerButton, Pos2, Rect, Shape};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn clicking_the_clock_text_opens_the_month_view() {
+        let ctx = egui::Context::default();
+        crate::install_modern_fonts(&ctx);
+        let mut config = AppConfig::default();
+        config.widgets.layout = vec![WidgetKind::Clock];
+        let pal =
+            ThemePalette::from_config(config.theme, config.pastel_palette, &config.custom_theme);
+        let state = Arc::new(Mutex::new(SharedState::new(config)));
+        let mut dashboard = DashboardUi::default();
+        let mut frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 260.0))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut st = state.lock().unwrap();
+                    dashboard.draw(ui, &mut st, &state, &pal, true);
+                });
+            });
+            let title = out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == "Local clock" => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            });
+            (title, dashboard.month.is_some())
+        };
+        frame(vec![]);
+        let pos = frame(vec![]).0.expect("the clock should be drawn");
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![Event::PointerMoved(pos), button(true)]);
+        assert!(frame(vec![button(false)]).1);
     }
 }

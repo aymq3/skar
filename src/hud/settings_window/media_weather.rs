@@ -141,13 +141,60 @@ pub(super) fn draw(
         Some("Live lyrics beside Now Playing"),
     ) {
         st.config.save();
-        if st.config.show_lyrics && st.media.has_track() {
-            lyrics::fetch_lyrics_async(
-                state_handle.clone(),
-                st.media.artist.clone(),
-                st.media.title.clone(),
-                st.media.track_key(),
+        if st.config.show_lyrics {
+            fetch_missing_lyrics(st, state_handle);
+        }
+    }
+
+    let mut text_changed = false;
+    setting_row(
+        ui,
+        pal,
+        highlight,
+        "compact_media_text",
+        "Playing text",
+        Some("Collapsed notch; title shows when there are no synced lyrics"),
+        |ui| {
+            text_changed = widgets::segmented_control(
+                ui,
+                "seg_media_text",
+                &mut st.config.compact_media_text,
+                &[
+                    (MediaText::Title, MediaText::Title.label()),
+                    (MediaText::Lyrics, MediaText::Lyrics.label()),
+                ],
+                &pal.theme_palette(),
             );
+        },
+    );
+    if text_changed {
+        st.config.save();
+        if st.config.compact_media_text == MediaText::Lyrics {
+            fetch_missing_lyrics(st, state_handle);
+        }
+    }
+
+    if st.config.compact_media_text == MediaText::Lyrics {
+        let mut words_changed = false;
+        setting_row(
+            ui,
+            pal,
+            highlight,
+            "compact_lyrics_words",
+            "Words at a time",
+            None,
+            |ui| {
+                words_changed = widgets::segmented_control(
+                    ui,
+                    "seg_lyrics_words",
+                    &mut st.config.compact_lyrics_words,
+                    &[(2, "2"), (3, "3"), (4, "4")],
+                    &pal.theme_palette(),
+                );
+            },
+        );
+        if words_changed {
+            st.config.save();
         }
     }
 
@@ -251,5 +298,18 @@ pub(super) fn draw(
             st.config.media_player_filter.push(name);
         }
         st.config.save();
+    }
+}
+
+/// Fetches lyrics for the current track after a setting that shows them is turned on.
+fn fetch_missing_lyrics(st: &SharedState, state_handle: &AppStateHandle) {
+    let track_key = st.media.track_key();
+    if st.media.has_track() && st.lyrics.track_key != track_key {
+        lyrics::fetch_lyrics_async(
+            state_handle.clone(),
+            st.media.artist.clone(),
+            st.media.title.clone(),
+            track_key,
+        );
     }
 }

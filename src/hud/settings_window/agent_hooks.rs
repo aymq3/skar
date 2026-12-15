@@ -34,8 +34,12 @@ impl AgentHooksUi {
         highlight: Option<(&'static str, Instant)>,
     ) {
         self.refresh();
-        ui.add_space(22.0);
-        subsection_header(ui, pal, "Agent connections");
+        page_header(
+            ui,
+            pal,
+            "Agent Connections",
+            "Get instant status updates from your coding agents.",
+        );
         if self.tools.is_empty() {
             ui.label(
                 RichText::new("Supported tools appear here once you've used them.")
