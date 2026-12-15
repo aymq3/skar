@@ -422,6 +422,8 @@ impl ThemePalette {
         album_blur: Option<(&egui::TextureHandle, f32)>,
         glass_backdrop: Option<(&egui::TextureHandle, Rect)>,
     ) {
+        // egui snaps filled boxes to whole pixels. Snap first, or a gap opens beside the ears.
+        let rect = egui::emath::GuiRounding::round_to_pixels(rect, painter.pixels_per_point());
         let cr = Self::corner_radius_eased(edges, eased);
         let ear_r = 8.0 + 3.0 * eased.clamp(0.0, 1.0);
         let ears = ears(rect, edges);
@@ -687,29 +689,31 @@ fn paint_concave_ear(
     let origin_idx = mesh.vertices.len() as u32;
     push_v(&mut mesh, ear.corner, fill);
 
-    // Inner solid arc + 1.0px feathered anti-aliased fringe so curved ears never look jagged
-    let r_inner = (r - 0.5).max(1.0);
-    let r_outer = r + 0.65;
+    // Solid up to half a pixel before the curve, then a one-pixel fade across it. The arc's
+    // center is in the free space, so the fade ends at the *smaller* radius.
+    let half = 0.5 / painter.pixels_per_point();
+    let r_solid = r + half;
+    let r_clear = r - half;
     let transparent = Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 0);
-    let mut inner_pts = Vec::with_capacity(steps + 1);
-    let mut outer_pts = Vec::with_capacity(steps + 1);
+    let mut solid_pts = Vec::with_capacity(steps + 1);
+    let mut clear_pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        inner_pts.push(ear.point(r, r_inner, t));
-        outer_pts.push(ear.point(r, r_outer, t));
+        solid_pts.push(ear.point(r, r_solid, t));
+        clear_pts.push(ear.point(r, r_clear, t));
     }
 
-    for &p in &inner_pts {
+    for &p in &solid_pts {
         push_v(&mut mesh, p, fill);
     }
     let outer_start = mesh.vertices.len() as u32;
-    for &p in &outer_pts {
+    for &p in &clear_pts {
         push_v(&mut mesh, p, transparent);
     }
 
     for i in 0..steps as u32 {
         mesh.add_triangle(origin_idx, origin_idx + 1 + i, origin_idx + 2 + i);
-        // AA fringe quad between inner_pts[i..i+1] and outer_pts[i..i+1]
+        // AA fringe quad between the solid and clear arcs
         let i0 = origin_idx + 1 + i;
         let i1 = origin_idx + 2 + i;
         let o0 = outer_start + i;
@@ -766,4 +770,53 @@ pub fn build_liquid_glass_texture(
     }
 
     Some((out_w, out_h, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fade must end in the free space. On the shell's side the solid fill hides it and
+    /// the curve turns into stairs.
+    #[test]
+    fn notch_ears_fade_outwards_and_meet_the_snapped_shell() {
+        let pal = ThemePalette::from_config(
+            ThemeKind::Black,
+            PastelPalette::Lavender,
+            &CustomThemeColors::default(),
+        );
+        let edges = Edges { top: true, ..Default::default() };
+        let rect = Rect::from_min_max(Pos2::new(50.3, 0.0), Pos2::new(250.7, 34.0));
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            pal.paint_shell(
+                &painter, rect, HudShape::Notch, edges, ThemeKind::Black, 0.0, None, None,
+            );
+        });
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 2);
+        for mesh in meshes {
+            let corner = mesh.vertices[0].pos;
+            assert!(corner.x == 50.0 || corner.x == 251.0, "{corner:?}");
+            let side = if corner.x < 100.0 { -8.0 } else { 8.0 };
+            let free_center = corner + Vec2::new(side, 8.0);
+            let arc = |transparent: bool| -> Vec<f32> {
+                let arc = mesh.vertices[1..].iter();
+                arc.filter(|v| (v.color.a() == 0) == transparent)
+                    .map(|v| v.pos.distance(free_center))
+                    .collect()
+            };
+            let (clear, solid) = (arc(true), arc(false));
+            assert_eq!(clear.len(), solid.len());
+            assert!(clear.iter().zip(&solid).all(|(clear, solid)| clear < solid));
+        }
+    }
 }
