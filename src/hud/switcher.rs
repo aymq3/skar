@@ -517,22 +517,7 @@ impl Switcher {
             if !s.placed {
                 if let Some(hwnd) = platform::windows::own_window(TITLE) {
                     unsafe {
-                        // glutin can clear the transparent attribute when creating
-                        // secondary WGL windows. Explicitly enable DWM alpha on
-                        // the actual HWND, using an empty region to avoid blur.
-                        use windows::Win32::Graphics::{
-                            Dwm::*,
-                            Gdi::{CreateRectRgn, DeleteObject},
-                        };
-                        let region = CreateRectRgn(0, 0, -1, -1);
-                        let blur = DWM_BLURBEHIND {
-                            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-                            fEnable: TRUE,
-                            hRgnBlur: region,
-                            fTransitionOnMaximized: FALSE,
-                        };
-                        let _ = DwmEnableBlurBehindWindow(hwnd, &blur);
-                        let _ = DeleteObject(region);
+                        platform::windows::enable_alpha(hwnd);
                         let flags = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
                         SetWindowLongW(
                             hwnd,

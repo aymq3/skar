@@ -218,29 +218,18 @@ pub fn query_player(conn: &Connection, bus: &str) -> Option<MediaInfo> {
 /// so callers can fall back to `playerctl`/`gdbus`.
 pub fn query_media_info_dbus() -> Option<MediaInfo> {
     let conn = session_connection()?;
-    let mut best: Option<(MediaInfo, String)> = None;
-
+    let mut choice = super::MediaChoice::new();
     for bus in list_players(conn) {
         let Some(cand) = query_player(conn, &bus) else {
             continue;
         };
-        if crate::platform::is_media_player_filtered(&cand.player_name) {
-            continue;
-        }
-        if !cand.is_meaningful_media() {
-            continue;
-        }
         let suffix = bus.strip_prefix(MPRIS_PREFIX).unwrap_or(&bus).to_string();
-        if cand.status == PlaybackStatus::Playing {
-            super::linux::set_shown_player(Some(suffix));
-            return Some(cand);
-        }
-        if best.is_none() {
-            best = Some((cand, suffix));
+        if choice.consider(suffix, cand) {
+            break;
         }
     }
 
-    if let Some((info, suffix)) = best {
+    if let Some((suffix, info)) = choice.best {
         super::linux::set_shown_player(Some(suffix));
         Some(info)
     } else {

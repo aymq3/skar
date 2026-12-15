@@ -88,7 +88,7 @@ pub fn draw_notifications_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePale
                 })
                 .clicked()
             {
-                st.config.dnd_enabled = !st.config.dnd_enabled;
+                st.set_dnd(!st.config.dnd_enabled);
                 st.config.save();
             }
         });

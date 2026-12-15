@@ -36,13 +36,12 @@ pub(super) const FOOTER: f32 = 44.0;
 
 type TabFlag = fn(&mut EnabledTabs) -> &mut bool;
 
-const TABS: [(HudTab, Icon, TabFlag); 10] = [
+const TABS: [(HudTab, Icon, TabFlag); 9] = [
     (HudTab::Media, Icon::Music, |t| &mut t.media),
     (HudTab::Controls, Icon::Controls, |t| &mut t.controls),
     (HudTab::Shelf, Icon::Folder, |t| &mut t.shelf),
     (HudTab::Clipboard, Icon::Clipboard, |t| &mut t.clipboard),
     (HudTab::Widgets, Icon::Dashboard, |t| &mut t.widgets),
-    (HudTab::Launcher, Icon::Rocket, |t| &mut t.launcher),
     (HudTab::Downloads, Icon::Download, |t| &mut t.downloads),
     (HudTab::Recording, Icon::Video, |t| &mut t.recording),
     (HudTab::Agents, Icon::Terminal, |t| &mut t.agents),
@@ -176,15 +175,21 @@ fn place(ui: &mut Ui, st: &mut SharedState, pal: &SettingsPalette) {
     });
 }
 
-fn tabs(ui: &mut Ui, st: &mut SharedState, pal: &SettingsPalette) {
+pub(super) fn tabs(ui: &mut Ui, st: &mut SharedState, pal: &SettingsPalette) {
+    if tab_grid(ui, &mut st.config.enabled_tabs, pal) {
+        st.config.save();
+    }
+}
+
+fn tab_grid(ui: &mut Ui, tabs: &mut EnabledTabs, pal: &SettingsPalette) -> bool {
     const GAP: f32 = 10.0;
-    let width = (ui.available_width() - GAP * 4.0) / 5.0;
+    let width = (ui.available_width() - GAP * 2.0) / 3.0;
     let mut changed = false;
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-    for row in TABS.chunks(5) {
+    for row in TABS.chunks(3) {
         ui.horizontal(|ui| {
             for (tab, icon, flag) in row {
-                let on = flag(&mut st.config.enabled_tabs);
+                let on = flag(tabs);
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(width, 78.0), Sense::click());
                 if resp.clicked() {
@@ -209,6 +214,9 @@ fn tabs(ui: &mut Ui, st: &mut SharedState, pal: &SettingsPalette) {
                     Stroke::new(1.0_f32, pal.outer_border)
                 };
                 p.rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
+                if *on {
+                    paint_icon(p, Icon::Check, rect.right_top() + Vec2::new(-14.0, 14.0), 12.0, pal.accent);
+                }
                 paint_icon(p, *icon, rect.center() - Vec2::new(0.0, 10.0), 18.0, color);
                 p.text(
                     rect.center() + Vec2::new(0.0, 20.0),
@@ -220,15 +228,50 @@ fn tabs(ui: &mut Ui, st: &mut SharedState, pal: &SettingsPalette) {
             }
         });
     }
-    if changed {
-        st.config.save();
-    }
+    changed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+
+    #[test]
+    fn clipboard_and_recording_can_be_hidden_and_restored_by_click() {
+        use egui::{Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        crate::install_modern_fonts(&ctx);
+        let pal = SettingsPalette::from_light(false);
+        let mut tabs = EnabledTabs::default();
+        let frame = |tabs: &mut EnabledTabs, events| {
+            let mut changed = false;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500., 360.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    changed |= tab_grid(ui, tabs, &pal);
+                });
+            });
+            changed
+        };
+        frame(&mut tabs, vec![]);
+        for enabled in [false, true] {
+            for (tab, y) in [(HudTab::Clipboard, 135.), (HudTab::Recording, 223.)] {
+                let pos = Pos2::new(80., y);
+                let button = |pressed| Event::PointerButton {
+                    pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+                };
+                frame(&mut tabs, vec![Event::PointerMoved(pos), button(true)]);
+                assert!(frame(&mut tabs, vec![button(false)]));
+                tabs = serde_json::from_str(&serde_json::to_string(&tabs).unwrap()).unwrap();
+                assert_eq!(tabs.is_enabled(tab), enabled);
+            }
+            assert_eq!(tabs.enabled_count(), if enabled { 9 } else { 7 });
+        }
+    }
 
     #[test]
     fn every_step_draws_and_the_tab_list_is_complete() {

@@ -43,6 +43,7 @@ const GENERAL_SECTIONS: &[SettingsSection] = &[
     SettingsSection::Look,
     SettingsSection::Position,
     SettingsSection::Bar,
+    SettingsSection::Tabs,
     SettingsSection::Opening,
     SettingsSection::System,
 ];
@@ -64,6 +65,7 @@ pub(super) enum SettingsSection {
     Look,
     Position,
     Bar,
+    Tabs,
     Opening,
     System,
     Media,
@@ -81,6 +83,7 @@ impl SettingsSection {
         match self {
             Self::Look => t!("settings.look"),
             Self::Position => t!("settings.position"),
+            Self::Tabs => t!("settings.tabs"),
             Self::Bar => t!("settings.bar"),
             Self::Opening => t!("settings.opening"),
             Self::System => t!("settings.system"),
@@ -99,6 +102,7 @@ impl SettingsSection {
         match self {
             Self::Look => Icon::Palette,
             Self::Position => Icon::Monitor,
+            Self::Tabs => Icon::Grid,
             Self::Bar => Icon::Notch,
             Self::Opening => Icon::AppWindow,
             Self::System => Icon::Settings,
@@ -487,6 +491,13 @@ impl SettingsWindowState {
                     highlight,
                     &self.monitors,
                 );
+            }
+            SettingsSection::Tabs => {
+                layout::page_header(ui, pal, "Tabs");
+                layout::record_id("hud_tabs");
+                ui.label("Choose which tabs appear in the expanded notch. Select a tab to show or hide it.");
+                ui.add_space(12.0);
+                setup::tabs(ui, st, pal);
             }
             SettingsSection::Bar => {
                 bar::draw(ui, st, state, pal, highlight);

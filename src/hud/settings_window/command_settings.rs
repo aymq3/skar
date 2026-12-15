@@ -43,19 +43,7 @@ impl Editor {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        page_header(ui, p, "Apps & palette");
-
-        group(ui, p, h, None, |g, ui| {
-            if g.toggle(
-                ui,
-                "tab_launcher",
-                &mut st.config.enabled_tabs.launcher,
-                "Apps tab",
-                Some("Quick system actions & custom app shortcuts"),
-            ) {
-                st.config.save();
-            }
-        });
+        page_header(ui, p, "Command palette");
 
         widgets::segmented_control(
             ui,

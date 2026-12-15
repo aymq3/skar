@@ -141,6 +141,32 @@ fn clear_of_strut(
     }
 }
 
+pub fn set_palette_clip(title: &str, [x, y, right, bottom]: [i32; 4], radius: i32) -> bool {
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+    with_x11(|conn, screen| {
+        let win = find_window_by_title(conn, conn.setup().roots[screen].root, title)?;
+        request_compositing(conn, win);
+        let r = radius.min((right - x) / 2).min((bottom - y) / 2).max(0);
+        let mut spans = Vec::new();
+        let mut span = |top, height, inset| spans.push(Rectangle {
+            x: (x + inset) as i16,
+            y: top as i16,
+            width: (right - x - 2 * inset) as u16,
+            height: height as u16,
+        });
+        span(y + r, bottom - y - 2 * r, 0);
+        for row in 0..r {
+            let dy = (r - row) as f64 - 0.5;
+            let inset = r - ((r * r) as f64 - dy * dy).sqrt().round() as i32;
+            span(y + row, 1, inset);
+            span(bottom - row - 1, 1, inset);
+        }
+        // The effective input shape is intersected with the bounding shape by X11.
+        conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, win, 0, 0, &spans)
+            .ok()?.check().ok()
+    }).is_some()
+}
+
 /// Limits a window to `clip`, and its mouse input to `input`; both are
 /// `[left, top, right, bottom]` in window pixels. Everything outside is click-through.
 pub fn set_window_clip(title: &str, clip: [i32; 4], input: [i32; 4]) -> bool {
@@ -294,6 +320,15 @@ fn search_window_by_title(
     None
 }
 
+fn request_compositing(conn: &x11rb::rust_connection::RustConnection, win: u32) {
+    for (name, value) in [("_NET_WM_BYPASS_COMPOSITOR", 2), ("_COMPTON_SHADOW", 0)] {
+        if let Some(atom) = intern(conn, name) {
+            let _ = conn.change_property32(PropMode::REPLACE, win, atom, AtomEnum::CARDINAL, &[value]);
+        }
+    }
+    let _ = conn.configure_window(win, &ConfigureWindowAux::new().border_width(0));
+}
+
 pub fn configure_hud_window(
     title: &str,
     theme: ThemeKind,
@@ -307,6 +342,8 @@ pub fn configure_hud_window(
     let Some(win) = find_window_by_title(&conn, root, title) else {
         return;
     };
+
+    request_compositing(&conn, win);
 
     // EWMH spec: once mapped, update _NET_WM_STATE via ClientMessages (never overwrite via ChangeProperty,
     // which causes xfwm4 to desync its cached state and drop _NET_WM_STATE_ABOVE).
@@ -922,7 +959,7 @@ pub fn query_media_info() -> MediaInfo {
     {
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut best: Option<(MediaInfo, Option<String>)> = None;
+            let mut choice = super::MediaChoice::new();
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split('\t').collect();
                 if parts.len() < 7 {
@@ -962,19 +999,11 @@ pub fn query_media_info() -> MediaInfo {
                     .get(8)
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                if super::is_media_player_filtered(&cand.player_name) || !cand.is_meaningful_media()
-                {
-                    continue;
-                }
-                if cand.status == PlaybackStatus::Playing {
-                    set_shown_player(instance);
-                    return cand;
-                }
-                if best.is_none() {
-                    best = Some((cand, instance));
+                if choice.consider(instance, cand) {
+                    break;
                 }
             }
-            if let Some((info, instance)) = best {
+            if let Some((instance, info)) = choice.best {
                 set_shown_player(instance);
                 return info;
             }
@@ -1022,21 +1051,15 @@ fn find_all_mpris_buses() -> Vec<String> {
 }
 
 fn query_mpris_via_gdbus() -> Option<MediaInfo> {
-    let mut best: Option<MediaInfo> = None;
+    let mut choice = super::MediaChoice::new();
     for bus in find_all_mpris_buses() {
         if let Some(cand) = query_single_mpris_bus(&bus) {
-            if super::is_media_player_filtered(&cand.player_name) || !cand.is_meaningful_media() {
-                continue;
-            }
-            if cand.status == PlaybackStatus::Playing {
-                return Some(cand);
-            }
-            if best.is_none() {
-                best = Some(cand);
+            if choice.consider((), cand) {
+                break;
             }
         }
     }
-    best
+    choice.best.map(|(_, info)| info)
 }
 
 fn query_single_mpris_bus(bus: &str) -> Option<MediaInfo> {
@@ -1697,18 +1720,6 @@ pub fn open_path_or_url(target: &str) {
 
 pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
     match action {
-        SystemAction::OpenStartMenu => {
-            // Try xdotool Super_L, or fallback to common Linux app launchers
-            if command_ok("xdotool", &["key", "Super_L"]) {
-                return Ok("Opened App Menu".into());
-            }
-            for cmd in ["rofi", "ulauncher-toggle", "xfce4-popup-whiskermenu"] {
-                if spawn_detached(&mut Command::new(cmd)).is_ok() {
-                    return Ok(format!("Launched {}", cmd));
-                }
-            }
-            Err("Install xdotool or configure a launcher".into())
-        }
         SystemAction::ShowDesktop => {
             if command_ok("wmctrl", &["-k", "on"]) || command_ok("xdotool", &["key", "super+d"]) {
                 Ok("Show Desktop triggered".into())
@@ -1730,13 +1741,6 @@ pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
                 }
             }
             Err("No system monitor found".into())
-        }
-        SystemAction::LockScreen => {
-            if command_ok("loginctl", &["lock-session"]) || command_ok("xdg-screensaver", &["lock"]) {
-                Ok("Locking screen...".into())
-            } else {
-                Err("Could not lock the screen".into())
-            }
         }
         SystemAction::OpenSystemSettings => {
             for cmd in [
@@ -1886,6 +1890,32 @@ pub(crate) fn maximized_browser(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an X11 display"]
+    fn palette_clip_tracks_content_on_x11() {
+        use x11rb::protocol::shape::{ConnectionExt as _, SK};
+        use x11rb::protocol::xproto::CreateWindowAux;
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let win = conn.generate_id().unwrap();
+        let title = format!("Skar palette test {}", std::process::id());
+        conn.create_window(
+            0, win, conn.setup().roots[screen].root, 0, 0, 472, 258, 1,
+            WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::default(),
+        ).unwrap().check().unwrap();
+        conn.change_property8(
+            PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes(),
+        ).unwrap().check().unwrap();
+        for height in [220, 80, 210] {
+            assert!(set_palette_clip(&title, [0, 0, 430, height], 18));
+            let spans = conn.shape_get_rectangles(win, SK::BOUNDING).unwrap().reply().unwrap().rectangles;
+            assert!(spans[0].x > 0);
+            assert!(spans.iter().any(|r| r.width == 430));
+            let bottom = spans.iter().map(|r| i32::from(r.y) + i32::from(r.height)).max();
+            assert_eq!(bottom, Some(height));
+            assert_eq!(conn.get_geometry(win).unwrap().reply().unwrap().border_width, 0);
+        }
+    }
 
     #[test]
     fn struts_only_shrink_the_monitor_they_are_on() {

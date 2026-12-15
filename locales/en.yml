@@ -7,7 +7,6 @@ hud:
     shelf: Shelf
     clipboard: Clipboard
     widgets: Widgets
-    launcher: Apps
     downloads: Downloads
     recording: Recording
     agents: AI agents
@@ -33,6 +32,7 @@ settings:
   look: Appearance
   position: Position & size
   bar: Collapsed bar
+  tabs: Tabs
   opening: Opening & hiding
   system: System
   media: Media
@@ -40,7 +40,7 @@ settings:
   capture: Capture & recording
   files: Files & clipboard
   widgets: Widgets
-  commands: Apps & palette
+  commands: Command palette
   agents: AI agents
   notifications: Notifications
   wayland_top: Other places need an X11 session

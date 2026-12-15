@@ -450,12 +450,12 @@ pub(super) static SEARCH_INDEX: &[SettingMeta] = &[
         section: SettingsSection::Widgets,
         keywords: "gpu graphics card hardware telemetry",
     },
-    // Commands ("Apps & palette")
+    // Tabs
     SettingMeta {
-        id: "tab_launcher",
-        title: "Apps tab",
-        section: SettingsSection::Commands,
-        keywords: "launcher apps shortcuts system actions tab module",
+        id: "hud_tabs",
+        title: "Tabs",
+        section: SettingsSection::Tabs,
+        keywords: "show hide enable disable hud tabs media controls shelf clipboard widgets downloads recording agents notifications",
     },
     SettingMeta {
         id: "commands",
@@ -742,7 +742,7 @@ mod tests {
             "perf_cpu",
             "perf_gpu",
             // Commands
-            "tab_launcher",
+            "hud_tabs",
             "commands",
             "cmd_dense",
             "cmd_blur",

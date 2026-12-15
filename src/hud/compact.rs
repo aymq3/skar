@@ -579,7 +579,7 @@ pub(super) fn agent_status_flags(st: &SharedState) -> (bool, bool) {
 }
 
 pub(super) fn has_unread_notifications(st: &SharedState) -> bool {
-    st.config.enabled_tabs.notifications && st.unread_notifications > 0
+    !st.config.dnd_enabled && st.config.enabled_tabs.notifications && st.unread_notifications > 0
 }
 
 pub(super) fn is_eq_muted(st: &SharedState) -> bool {

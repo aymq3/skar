@@ -26,13 +26,15 @@ pub(super) fn draw(
     );
 
     group(ui, pal, highlight, None, |g, ui| {
+        let mut dnd = st.config.dnd_enabled;
         if g.toggle(
             ui,
             "dnd",
-            &mut st.config.dnd_enabled,
+            &mut dnd,
             "Do Not Disturb",
-            Some("Silence popup toasts"),
+            Some("Silence all Skar banners, including urgent alerts and reminders"),
         ) {
+            st.set_dnd(dnd);
             st.config.save();
         }
 

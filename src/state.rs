@@ -15,7 +15,6 @@ pub enum HudTab {
     Shelf,
     Clipboard,
     Widgets,
-    Launcher,
     Downloads,
     Recording,
     Agents,
@@ -24,13 +23,12 @@ pub enum HudTab {
 }
 
 impl HudTab {
-    pub const ALL: [HudTab; 11] = [
+    pub const ALL: [HudTab; 10] = [
         HudTab::Media,
         HudTab::Controls,
         HudTab::Shelf,
         HudTab::Clipboard,
         HudTab::Widgets,
-        HudTab::Launcher,
         HudTab::Downloads,
         HudTab::Recording,
         HudTab::Agents,
@@ -45,7 +43,6 @@ impl HudTab {
             HudTab::Shelf => t!("hud.tabs.shelf"),
             HudTab::Clipboard => t!("hud.tabs.clipboard"),
             HudTab::Widgets => t!("hud.tabs.widgets"),
-            HudTab::Launcher => t!("hud.tabs.launcher"),
             HudTab::Downloads => t!("hud.tabs.downloads"),
             HudTab::Recording => t!("hud.tabs.recording"),
             HudTab::Agents => t!("hud.tabs.agents"),
@@ -697,6 +694,13 @@ impl SharedState {
         }
     }
 
+    pub fn set_dnd(&mut self, enabled: bool) {
+        self.config.dnd_enabled = enabled;
+        if enabled {
+            self.active_toast = None;
+        }
+    }
+
     pub fn push_notification(
         &mut self,
         app: impl Into<String>,
@@ -735,7 +739,6 @@ impl SharedState {
         let app_s = entry.app_name.clone();
         let title_s = entry.title.clone();
         let body_s = entry.body.clone();
-        let is_urgent = entry.is_urgent;
 
         self.notifications.insert(0, entry);
         if self.notifications.len() > 60 {
@@ -745,8 +748,7 @@ impl SharedState {
             self.unread_notifications += 1;
         }
 
-        if (self.config.enabled_tabs.notifications || is_reminder)
-            && (!self.config.dnd_enabled || is_urgent || is_reminder)
+        if !self.config.dnd_enabled && (self.config.enabled_tabs.notifications || is_reminder)
         {
             self.active_toast = Some(ToastBanner {
                 title: title_s,
@@ -1039,16 +1041,21 @@ mod tests {
     }
 
     #[test]
-    fn dnd_suppresses_normal_toast_but_allows_ingame_reminder() {
-        let cfg = AppConfig {
-            dnd_enabled: true,
-            ..Default::default()
-        };
-        let mut st = SharedState::new(cfg);
+    fn dnd_clears_existing_toast_and_silences_all_banners_until_disabled() {
+        let mut st = SharedState::new(AppConfig::default());
+        st.push_notification("Chat", "Already visible", "", false, false);
+        assert!(st.active_toast.is_some());
+        st.set_dnd(true);
+        assert!(st.active_toast.is_none());
         st.push_notification("Chat", "Hello", "Normal", false, false);
         assert!(st.active_toast.is_none());
-        assert_eq!(st.notifications.len(), 1);
-
+        st.push_notification("Chat", "Urgent", "", true, false);
+        assert!(st.active_toast.is_none());
+        st.push_notification("In-Game Reminder", "Hydrate", "Every 30m", false, true);
+        assert!(st.active_toast.is_none());
+        assert_eq!(st.notifications.len(), 4);
+        assert_eq!(st.unread_notifications, 4);
+        st.set_dnd(false);
         st.push_notification("In-Game Reminder", "Hydrate", "Every 30m", false, true);
         assert!(st.active_toast.is_some());
         assert!(st.active_toast.as_ref().unwrap().is_reminder);

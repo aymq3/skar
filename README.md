@@ -37,7 +37,7 @@ Choose a package from the [latest release](https://github.com/aymq3/skar/release
 
 1. **Hover over the top center of your primary display** to expand Skar. Use the pin to keep it open.
 2. **Follow the setup** that opens on the first start: choose where Skar sits, a theme and your tabs. On Linux it also lists missing tools. Change anything later with the sliders icon, or run setup again from **Settings → System**.
-3. **Open the command palette** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> or the magnifier in the Launcher tab. You can pick a different shortcut in **Settings → Apps & palette**.
+3. **Open the command palette** with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>. You can pick a different shortcut in **Settings → Command palette**.
 
 Updating an existing installation? Quit Skar from the tray before replacing the executable. Your preferences live outside the installation folder.
 
@@ -79,6 +79,8 @@ With **Always on top** enabled, both options are available in **Settings → Ope
 
 Browser detection uses executable names on Windows and window classes on Linux/X11. Native Wayland windows may be unavailable to X11.
 
+Use **Settings → General → Tabs** to show or hide any of the nine HUD tabs, including Clipboard and Recording.
+
 ## Command palette
 
 Start typing to search, or choose a category to browse. Use <kbd>↑</kbd> and <kbd>↓</kbd> to move through results, <kbd>Enter</kbd> to run an action, and <kbd>Esc</kbd> to go back.
@@ -94,7 +96,7 @@ Start typing to search, or choose a category to browse. Use <kbd>↑</kbd> and <
 | `volume 35` | Set speaker volume to 35%. |
 | `Windows` | Find an open window on the current virtual desktop and switch to it. |
 
-Use **Ctrl+P** to pin a result or **Ctrl+E** to give it custom search keywords. Open **Settings → Apps & palette** to change the shortcut, result density, folder depth, clipboard retention, and enabled sources.
+Use **Ctrl+P** to pin a result or **Ctrl+E** to give it custom search keywords. Open **Settings → Command palette** to change the shortcut, result density, folder depth, clipboard retention, and enabled sources.
 
 Browser-tab switching, local AI chat, and script commands are **off by default**. On Windows, tab switching uses Windows accessibility support. On Linux it needs the [Skar Tab Bridge](#browser-tabs-on-linux) extension. Chat requires a running Ollama server and an installed model. Scripts run with your user privileges, so only enable scripts you trust.
 
@@ -121,15 +123,15 @@ Try typing `sqrt(81) + 2^3`, `18 km/h to m/s`, `32 f to c`, or `volume 35`. Pres
 
 ### Personalize the palette
 
-Open **Settings → Apps & palette**.
+Open **Settings → Command palette**.
 
 - **General** controls the shortcut, result count, spacing, focus behavior, fuzzy matching, decimal precision, volume increments, file search, optional paste, and local model. If another program owns the shortcut, select a different one.
 - **Sources** controls which categories appear. Turning off Clipboard hides that category. To stop new capture, turn on **Pause history** in **Settings → Files & clipboard**. The retention limit applies to unpinned items when a new clip arrives. Palette pins and keywords are saved separately from the Clipboard tab’s retention pins.
-- **Custom commands** lets you create and edit snippets, web links, and script entries. Use the Apps tab for additional application commands.
+- **Custom commands** lets you create and edit snippets, web links, and script entries.
 
 #### Search and switch
 
-**Applications** combines the Apps tab’s list with installed apps: Start Menu shortcuts on Windows, and desktop entries (including Flatpak and Snap) on Linux. Some Store apps do not create shortcuts. **Windows** focuses a window on the current desktop. **Virtual desktops** moves left or right.
+**Applications** searches saved shortcuts and installed apps including Start Menu shortcuts on Windows, and desktop entries (including Flatpak and Snap) on Linux. Some Store apps do not create shortcuts. **Windows** focuses a window on the current desktop. **Virtual desktops** moves left or right.
 
 **Browser tabs** is off by default. Once enabled, open that category to list your tabs, then select one to switch to it. On Windows, Skar reads tab names from the accessibility interfaces of supported Firefox and Chromium windows, so no extension is needed; availability depends on which controls the browser exposes. On Linux, load the **Skar Tab Bridge** extension from `browser-extension/tabs/` (see [Browser tabs on Linux](#browser-tabs-on-linux)).
 
@@ -176,7 +178,7 @@ Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnig
 | Widgets | Arrange clocks, a calendar, weather, system stats, disks, network, ping, battery, timers, a calculator, a photo, or a to-do list. Click the clock for a month view. Add ICS calendars and world clock cities in **Settings → Widgets**. |
 | Clipboard | Filter text, links, images, and file lists. Pin items to retain them across restarts. |
 | Downloads | Track files in Downloads. Add the optional browser bridge for transfer totals and pause, resume, and cancel controls. |
-| Notifications and agents | Review desktop alerts, enable Do Not Disturb, and see which coding agents are open, working, done or waiting for you. Connect Claude Code, Codex, Grok Build (formerly Cursor), OpenCode, Copilot CLI, Gemini CLI or Antigravity in **Settings → AI agents** for instant updates. |
+| Notifications and agents | Review desktop alerts, silence all Skar banners (including urgent alerts and reminders) with Do Not Disturb, and see which coding agents are open, working, done or waiting for you. Connect Claude Code, Codex, Grok Build (formerly Cursor), OpenCode, Copilot CLI, Gemini CLI or Antigravity in **Settings → AI agents** for instant updates. |
 | Microphone | Toggle mute with **Ctrl+Alt+M**, the HUD's mic button, or the tray menu. Record another shortcut in **Settings → Controls**. If another app already uses it (XFCE uses Ctrl+Alt+M for Find Cursor), Skar tells you in Notifications. |
 
 You can also set the ping target, focus intervals, and repeating reminders in **Widgets & Reminders**.
@@ -196,7 +198,7 @@ Reload the player tab. Supported sites include YouTube, YouTube Music, Spotify W
 
 ### Browser tabs on Linux
 
-To list and switch browser tabs from the palette on Linux, load the **Skar Tab Bridge** from `browser-extension/tabs/` the same way. It asks to read your tabs and talks only to Skar on this computer. Then enable **Browser tabs** in **Settings → Apps & palette** and open that category.
+To list and switch browser tabs from the palette on Linux, load the **Skar Tab Bridge** from `browser-extension/tabs/` the same way. It asks to read your tabs and talks only to Skar on this computer. Then enable **Browser tabs** in **Settings → Command palette** and open that category.
 
 The separate **Downloads Bridge** lives one level up in `browser-extension/` and requests permission to manage downloads. All three extensions are included in the ZIP and tarball. In a source checkout, look under [assets/browser-extension](https://github.com/aymq3/skar/tree/main/assets/browser-extension).
 

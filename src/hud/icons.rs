@@ -18,7 +18,6 @@ pub enum Icon {
     Code,
     FileText,
     Message,
-    Gamepad,
     Sliders,
     Mic,
     MicOff,
@@ -110,7 +109,6 @@ impl Icon {
             Icon::Code => "\u{e093}",       // code
             Icon::FileText => "\u{e0cc}",   // file-text
             Icon::Message => "\u{e116}",    // message-circle
-            Icon::Gamepad => "\u{e0df}",    // gamepad-2
             Icon::Sliders => "\u{e29a}",    // sliders-horizontal
             Icon::Mic => "\u{e118}",        // mic
             Icon::MicOff => "\u{e119}",     // mic-off
@@ -282,7 +280,7 @@ mod tests {
             Icon::Calendar, Icon::ChevronLeft, Icon::ChevronRight, Icon::Grip,
             Icon::Smartphone, Icon::Video, Icon::Record, Icon::Stop, Icon::Film,
             Icon::ChevronDown, Icon::Check, Icon::Settings, Icon::BellOff,
-            Icon::Calculator, Icon::Code, Icon::FileText, Icon::Message, Icon::Gamepad,
+            Icon::Calculator, Icon::Code, Icon::FileText, Icon::Message,
             Icon::Smile, Icon::Image, Icon::File, Icon::Archive, Icon::Activity, Icon::Enter,
         ];
         icons.extend([0, 25, 60, 100].map(Icon::Battery));

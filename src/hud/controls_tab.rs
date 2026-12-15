@@ -156,12 +156,12 @@ pub fn draw_controls_tab(
         // Do Not Disturb
         let dnd_on = st.config.dnd_enabled;
         let dnd_tip = if dnd_on {
-            "Do Not Disturb: On"
+            "Skar Do Not Disturb: On"
         } else {
-            "Do Not Disturb: Off"
+            "Skar Do Not Disturb: Off"
         };
         if icon_tile(ui, Icon::BellOff, dnd_on, pal, dnd_tip).clicked() {
-            st.config.dnd_enabled = !dnd_on;
+            st.set_dnd(!dnd_on);
             st.config.save();
         }
 

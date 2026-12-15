@@ -78,6 +78,14 @@ struct Bar {
 pub struct Mirrors(Vec<Bar>);
 
 impl Mirrors {
+    pub fn invalidate_windows(&mut self) {
+        for bar in &mut self.0 {
+            bar.configured = None;
+            bar.bounds = None;
+            bar.clip = None;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
         OPEN_BARS.store(0, Ordering::Relaxed);

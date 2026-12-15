@@ -317,6 +317,7 @@ pub fn start_all(state: AppStateHandle) {
                     platform::set_media_filter(filter);
                 }
 
+                platform::follow_lyrics(&info, want_lyrics);
                 let track_key = info.track_key();
                 let track_changed = track_key != last_track_key;
                 let art_changed = info.art_url != last_art_url;

@@ -10,10 +10,7 @@ use crate::{
     state::{AppStateHandle, SharedState},
     theme::{font_medium, font_semibold, lerp_c32, rich_medium, ThemePalette},
 };
-use egui::{
-    epaint::{RectShape, Shadow},
-    *,
-};
+use egui::{epaint::RectShape, *};
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 #[derive(Clone)]
@@ -174,8 +171,6 @@ fn wake(ctx: &Context) {
 const FOOTER: f32 = 48.;
 const PADDING: f32 = 12.;
 const SCROLL_BAR: f32 = 9.;
-/// Room around the panel for its shadow.
-const SHADOW: f32 = 18.;
 const TITLE: &str = "Skar Commands";
 const FILTERS: &[(usize, &str)] = &[
     (0, "All"),
@@ -367,6 +362,11 @@ impl Palette {
         wake(ctx);
     }
 
+    pub(super) fn invalidate_clip(&mut self) {
+        self.clip = None;
+        self.clip_tries = 0;
+    }
+
     fn start(&mut self, ctx: &Context, prefs: &Preferences) {
         self.focused = false;
         self.browse(None, ctx);
@@ -534,8 +534,7 @@ impl Palette {
         .standalone();
         drop(st);
         if toggle {
-            self.clip = None;
-            self.clip_tries = 0;
+            self.invalidate_clip();
             self.start(ctx, &p);
         }
         if self.source.is_some_and(|s| !p.enabled(s)) {
@@ -561,8 +560,8 @@ impl Palette {
             .with_transparent(true)
             .with_always_on_top()
             .with_resizable(false)
-            .with_inner_size(size + Vec2::splat(SHADOW * 2.))
-            .with_position(pos - Vec2::splat(SHADOW));
+            .with_inner_size(size)
+            .with_position(pos);
         let id = ViewportId::from_hash_of("skar_commands");
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
             let active = ctx.input(|i| i.focused);
@@ -578,7 +577,7 @@ impl Palette {
             self.focused |= active;
             let mut panel = Rect::NOTHING;
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                let space = Rect::from_min_size(Pos2::ZERO + Vec2::splat(SHADOW), size);
+                let space = Rect::from_min_size(Pos2::ZERO, size);
                 let back = ui.painter().add(Shape::Noop);
                 let builder = UiBuilder::new()
                     .max_rect(space.shrink(PADDING))
@@ -587,12 +586,6 @@ impl Palette {
                 self.draw(&mut inner, &theme, &p, step, state);
                 let bottom = inner.min_rect().bottom() + PADDING;
                 panel = space.with_max_y(bottom.clamp(space.top() + 60., space.bottom()));
-                let shadow = Shadow {
-                    offset: [0, 4],
-                    blur: 14,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if theme.is_light { 42 } else { 96 }),
-                };
                 let shape = RectShape::new(
                     panel,
                     18,
@@ -600,10 +593,7 @@ impl Palette {
                     Stroke::new(1.0_f32, theme.border),
                     StrokeKind::Inside,
                 );
-                ui.painter().set(
-                    back,
-                    Shape::Vec(vec![shadow.as_shape(panel, 18).into(), shape.into()]),
-                );
+                ui.painter().set(back, shape);
             });
             widgets::paint_focus_ring(ctx, theme.accent);
             // Clicks beside the panel belong to whatever is behind it.
@@ -613,7 +603,7 @@ impl Palette {
             };
             let input = pixels(panel);
             if self.open && self.clip != Some(input) {
-                if platform::set_window_clip(TITLE, pixels(panel.expand(SHADOW)), input) {
+                if platform::set_palette_clip(TITLE, input, (18.0 * scale).round() as i32) {
                     self.clip = Some(input);
                 } else if self.clip_tries < 20 {
                     // The window may not exist yet. Wayland never allows this.
@@ -1185,7 +1175,7 @@ impl Palette {
                     Some(Tabs) => (Icon::AppWindow, desktop_tabs_hint()),
                     Some(s @ (Scripts | Snippets | Links)) => (
                         source_icon(s),
-                        "Add an entry in Settings › Apps & palette › Custom commands.",
+                        "Add an entry in Settings › Command palette › Custom commands.",
                     ),
                     _ => (Icon::Search, "No results. Try a shorter query."),
                 }

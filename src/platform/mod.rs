@@ -265,10 +265,8 @@ impl Default for MonitorGeometry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemAction {
-    OpenStartMenu,
     ShowDesktop,
     OpenTaskManager,
-    LockScreen,
     OpenSystemSettings,
 }
 
@@ -422,6 +420,16 @@ pub fn work_area(monitor: MonitorGeometry) -> MonitorGeometry {
     }
 }
 
+/// Clip to the actual panel even if the compositor ignores viewport alpha.
+pub fn set_palette_clip(title: &str, rect: [i32; 4], radius: i32) -> bool {
+    #[cfg(windows)]
+    { windows::set_palette_clip(title, rect, radius) }
+    #[cfg(target_os = "linux")]
+    { linux::set_palette_clip(title, rect, radius) }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    { let _ = (title, rect, radius); true }
+}
+
 /// Shows only `clip` of a window, and lets clicks outside `input` through where the
 /// platform can tell the two apart. Both are `[left, top, right, bottom]` in pixels.
 pub fn set_window_clip(title: &str, clip: [i32; 4], input: [i32; 4]) -> bool {
@@ -510,6 +518,47 @@ pub fn query_battery_info() -> BatteryInfo {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         BatteryInfo::default()
+    }
+}
+
+// Keep controls, album art and lyric polling on the same playing session.
+static LYRIC_TRACK: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+pub fn follow_lyrics(info: &MediaInfo, enabled: bool) {
+    if let Ok(mut track) = LYRIC_TRACK.lock() {
+        *track = (enabled && info.status == PlaybackStatus::Playing && info.has_track())
+            .then(|| (info.player_name.clone(), info.track_key()));
+    }
+}
+
+struct MediaChoice<T> {
+    preferred: Option<(String, String)>,
+    best: Option<(T, MediaInfo)>,
+}
+
+impl<T> MediaChoice<T> {
+    fn new() -> Self {
+        Self {
+            preferred: LYRIC_TRACK.lock().ok().and_then(|track| track.clone()),
+            best: None,
+        }
+    }
+
+    /// Stop enumerating only when another player cannot outrank this one.
+    fn consider(&mut self, session: T, info: MediaInfo) -> bool {
+        if is_media_player_filtered(&info.player_name) || !info.is_meaningful_media() {
+            return false;
+        }
+        let playing = info.status == PlaybackStatus::Playing;
+        let definitive = playing && self.preferred.as_ref().is_none_or(|(player, key)| {
+            *player == info.player_name && *key == info.track_key()
+        });
+        if definitive || self.best.as_ref().is_none_or(|(_, prior)| {
+            playing && prior.status != PlaybackStatus::Playing
+        }) {
+            self.best = Some((session, info));
+        }
+        definitive
     }
 }
 
@@ -946,6 +995,32 @@ fn detect_wayland_session(session_type: Option<&str>, wayland_display: Option<&s
 mod tests {
     use super::*;
     use crate::config::DisplayMode;
+
+    #[test]
+    fn lyrics_follow_the_playing_song_across_interruptions() {
+        use PlaybackStatus::{Paused, Playing};
+        let media = |title: &str, status| MediaInfo {
+            title: title.into(),
+            player_name: "Browser".into(),
+            status,
+            ..Default::default()
+        };
+        let song = media("Song", Playing);
+        for (video, music, expected) in [
+            (Playing, Playing, "Song"),
+            (Paused, Playing, "Song"),
+            (Playing, Paused, "Video"),
+            (Paused, Paused, "Video"),
+        ] {
+            let mut choice = MediaChoice {
+                preferred: Some((song.player_name.clone(), song.track_key())),
+                best: None,
+            };
+            assert!(!choice.consider(1, media("Video", video)));
+            choice.consider(2, media("Song", music));
+            assert_eq!(choice.best.unwrap().1.title, expected);
+        }
+    }
 
     fn sample_monitors() -> Vec<MonitorInfo> {
         vec![

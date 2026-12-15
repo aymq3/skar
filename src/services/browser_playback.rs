@@ -27,6 +27,11 @@ impl Sample {
     }
 
     fn apply(&self, info: &mut MediaInfo, age: Duration) {
+        // An older paused tab can have the same metadata as the live session.
+        // A timing supplement must never stop the native playback clock.
+        if !self.playing && info.status == PlaybackStatus::Playing {
+            return;
+        }
         let duration = self.duration.filter(|value| *value > 0.5);
         let elapsed = if self.playing {
             age.as_secs_f64() * self.rate
@@ -174,6 +179,23 @@ mod tests {
         assert!(!info.timeline_missing);
         info.artist = "Another artist".into();
         assert!(!sample.matches(&info));
+    }
+
+    #[test]
+    fn paused_browser_sample_cannot_freeze_a_playing_session() {
+        let request = request("moz-extension://test", "1");
+        let mut sample = read_sample(request.as_bytes()).unwrap();
+        sample.playing = false;
+        let mut info = MediaInfo {
+            status: PlaybackStatus::Playing,
+            position_secs: 55.0,
+            timeline_missing: true,
+            ..Default::default()
+        };
+        sample.apply(&mut info, Duration::ZERO);
+        assert_eq!(info.status, PlaybackStatus::Playing);
+        assert_eq!(info.position_secs, 55.0);
+        assert!(info.timeline_missing);
     }
 
     #[test]

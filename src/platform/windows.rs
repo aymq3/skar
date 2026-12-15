@@ -306,6 +306,43 @@ pub fn get_window_client_origin(title: &str) -> Option<(i32, i32)> {
     }
 }
 
+// WGL secondary viewports and a restarted compositor can lose the alpha channel.
+pub(crate) fn enable_alpha(hwnd: HWND) {
+    use windows::Win32::Graphics::{Dwm::*, Gdi::CreateRectRgn};
+    unsafe {
+        let region = CreateRectRgn(0, 0, -1, -1);
+        let blur = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: BOOL(1),
+            hRgnBlur: region,
+            ..Default::default()
+        };
+        let _ = DwmEnableBlurBehindWindow(hwnd, &blur);
+        let _ = DeleteObject(region);
+        let no_border = 0xffff_fffe_u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd, DWMWA_BORDER_COLOR, (&no_border as *const u32).cast(), 4,
+        );
+    }
+}
+
+pub fn set_palette_clip(title: &str, [x, y, right, bottom]: [i32; 4], radius: i32) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    let Some(hwnd) = own_window(title) else { return false };
+    enable_alpha(hwnd);
+    unsafe {
+        let region = CreateRoundRectRgn(x, y, right + 1, bottom + 1, radius * 2, radius * 2);
+        if region.is_invalid() {
+            return false;
+        }
+        if SetWindowRgn(hwnd, region, false) != 0 {
+            return true;
+        }
+        let _ = DeleteObject(region);
+        false
+    }
+}
+
 pub fn set_window_clip(title: &str, [left, top, right, bottom]: [i32; 4]) -> bool {
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 
@@ -379,6 +416,7 @@ pub fn configure_hud_window(
         if !excluded {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
         }
+        enable_alpha(hwnd);
         // Only the HUD itself draws the captured backdrop.
         if title == crate::hud::WINDOW_TITLE {
             CAPTURE_EXCLUDED.store(excluded, Ordering::Relaxed);
@@ -927,52 +965,31 @@ fn read_smtc_session_info(
     }
 }
 
-/// Picks the best active SMTC session across ALL running players & browsers:
-/// 1. First actively Playing meaningful session (so YouTube/Twitch/Kick in a browser wins
-///    even when Spotify is paused in the background!)
-/// 2. Current OS session if meaningful
-/// 3. First Paused meaningful session
 fn pick_best_smtc_session(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<(
     windows::Media::Control::GlobalSystemMediaTransportControlsSession,
     MediaInfo,
 )> {
-    let mut fallback: Option<(
-        windows::Media::Control::GlobalSystemMediaTransportControlsSession,
-        MediaInfo,
-    )> = None;
-
-    if let Ok(cur) = mgr.GetCurrentSession() {
-        let info = read_smtc_session_info(&cur);
-        if !super::is_media_player_filtered(&info.player_name) && info.is_meaningful_media() {
-            if info.status == PlaybackStatus::Playing {
-                return Some((cur, info));
-            }
-            fallback = Some((cur, info));
+    let mut choice = super::MediaChoice::new();
+    let current = mgr.GetCurrentSession().ok();
+    if let Some(cur) = &current {
+        if choice.consider(cur.clone(), read_smtc_session_info(cur)) {
+            return choice.best;
         }
     }
-
     if let Ok(sessions) = mgr.GetSessions() {
-        let count = sessions.Size().unwrap_or(0);
-        for i in 0..count {
-            if let Ok(s) = sessions.GetAt(i) {
-                let info = read_smtc_session_info(&s);
-                if super::is_media_player_filtered(&info.player_name) || !info.is_meaningful_media()
-                {
-                    continue;
-                }
-                if info.status == PlaybackStatus::Playing {
-                    return Some((s, info));
-                }
-                if fallback.is_none() {
-                    fallback = Some((s, info));
-                }
+        for session in sessions {
+            if current.as_ref() == Some(&session) {
+                continue;
+            }
+            let info = read_smtc_session_info(&session);
+            if choice.consider(session, info) {
+                break;
             }
         }
     }
-
-    fallback
+    choice.best
 }
 
 // Keep the subscriptions alive between clock samples. A session-list change
@@ -1406,10 +1423,6 @@ pub(crate) fn send_key_chord(keys: &[VIRTUAL_KEY]) {
 
 pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
     match action {
-        SystemAction::OpenStartMenu => {
-            send_key_chord(&[VK_LWIN]);
-            Ok("Toggled Start Menu".into())
-        }
         SystemAction::ShowDesktop => {
             send_key_chord(&[VK_LWIN, VK_D]);
             Ok("Toggled Desktop".into())
@@ -1417,13 +1430,6 @@ pub fn perform_system_action(action: SystemAction) -> Result<String, String> {
         SystemAction::OpenTaskManager => {
             launch_app("taskmgr.exe", &[])?;
             Ok("Opened Task Manager".into())
-        }
-        SystemAction::LockScreen => {
-            let _ = Command::new("rundll32.exe")
-                .args(["user32.dll,LockWorkStation"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-            Ok("Locking Windows...".into())
         }
         SystemAction::OpenSystemSettings => {
             open_path_or_url("ms-settings:");
@@ -1630,6 +1636,17 @@ mod window_clip_tests {
             assert_eq!(GetWindowLongW(hwnd.0, GWL_EXSTYLE) as u32, WS_EX_TOOLWINDOW.0);
             let mut initial = RECT::default();
             GetClientRect(hwnd.0, &mut initial).unwrap();
+
+            use windows::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn, PtInRegion};
+            for height in [220, 80, 210] {
+                assert!(set_palette_clip(TITLE, [0, 0, 430, height], 18));
+                let region = CreateRectRgn(0, 0, 0, 0);
+                GetWindowRgn(hwnd.0, region);
+                assert!(!PtInRegion(region, 0, 0).as_bool());
+                assert!(PtInRegion(region, 215, height - 1).as_bool());
+                assert!(!PtInRegion(region, 215, height).as_bool());
+                let _ = DeleteObject(region);
+            }
 
             for clip in [[0, 0, 0, 0], [136, 0, 336, 4], [116, 0, 356, 44], [98, 0, 374, 83], [16, 0, 456, 225], [116, 0, 356, 44]] {
                 assert!(set_window_clip(TITLE, clip));

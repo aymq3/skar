@@ -8,7 +8,6 @@ pub mod controls_tab;
 mod dashboard;
 pub mod downloads_tab;
 pub mod icons;
-pub mod launcher_tab;
 mod command_palette;
 pub mod media_tab;
 mod mirrors;
@@ -115,6 +114,8 @@ pub struct SkarApp {
     collapse_settled_at: Option<Instant>,
     last_center_check_at: Instant,
     last_frame_at: Instant,
+    last_wall_time: std::time::SystemTime,
+    restore_after: Option<Instant>,
     fps_smooth: f32,
     last_window_rect: Option<(f32, f32, f32, f32, f32)>,
     /// Last visibility sent to the window. Every viewport command forces an immediate
@@ -128,7 +129,6 @@ pub struct SkarApp {
     clipboard_ui: clipboard_tab::ClipboardUiState,
     controls_ui: controls_tab::ControlsUiState,
     dashboard_ui: dashboard::DashboardUi,
-    launcher_ui: launcher_tab::LauncherUiState,
     commands: command_palette::Palette,
     settings_win: settings_window::SettingsWindowState,
     search_screen: screen_search::SearchScreen,
@@ -250,6 +250,8 @@ impl SkarApp {
             collapse_settled_at: Instant::now().checked_sub(Duration::from_secs(1)),
             last_center_check_at: Instant::now(),
             last_frame_at: Instant::now(),
+            last_wall_time: std::time::SystemTime::now(),
+            restore_after: None,
             fps_smooth: 60.0,
             last_window_rect: None,
             last_visible: None,
@@ -260,7 +262,6 @@ impl SkarApp {
             clipboard_ui: clipboard_tab::ClipboardUiState::default(),
             controls_ui: controls_tab::ControlsUiState::default(),
             dashboard_ui: dashboard::DashboardUi::default(),
-            launcher_ui: launcher_tab::LauncherUiState::default(),
             commands: Default::default(),
             settings_win,
             search_screen: screen_search::SearchScreen::default(),
@@ -367,6 +368,20 @@ impl eframe::App for SkarApp {
             }
         }
         let now = Instant::now();
+        // Linux monotonic time can stop during suspend. Use wall time too, and
+        // reapply once more after the compositor has had time to come back.
+        let wall = std::time::SystemTime::now();
+        let gap = wall.duration_since(self.last_wall_time).unwrap_or_default();
+        self.last_wall_time = wall;
+        if gap >= Duration::from_secs(3) || self.restore_after.is_some_and(|at| now >= at) {
+            self.restore_after = (gap >= Duration::from_secs(3)).then(|| now + Duration::from_secs(1));
+            self.window_configured_once = false;
+            self.last_window_clip = None;
+            self.last_window_rect = None;
+            self.commands.invalidate_clip();
+            self.mirrors.invalidate_windows();
+            ctx.request_repaint();
+        }
         let dt = now.duration_since(self.last_frame_at).as_secs_f32().clamp(0.001, 0.25);
         self.last_frame_at = now;
         let inst_fps = (1.0 / dt).clamp(1.0, 240.0);
@@ -428,7 +443,6 @@ impl eframe::App for SkarApp {
             HudTab::Shelf => 196.0f32,
             HudTab::Clipboard => 212.0f32,
             HudTab::Widgets => dashboard::PANEL_HEIGHT,
-            HudTab::Launcher => 206.0f32,
             HudTab::Downloads => 208.0f32,
             HudTab::Recording => recording_tab::PANEL_HEIGHT,
             HudTab::Agents => 242.0f32,
@@ -978,7 +992,7 @@ impl eframe::App for SkarApp {
                 } else if st.mic_call.mic_muted {
                     w += 18.0;
                 }
-                if st.config.enabled_tabs.notifications && st.unread_notifications > 0 {
+                if compact::has_unread_notifications(&st) {
                     w += 12.0;
                 }
                 // Always stay narrower than expanded_w (432) so expanding NEVER shrinks the pill!
@@ -1449,7 +1463,6 @@ impl SkarApp {
                     (HudTab::Shelf, icons::Icon::Folder),
                     (HudTab::Clipboard, icons::Icon::Clipboard),
                     (HudTab::Widgets, icons::Icon::Dashboard),
-                    (HudTab::Launcher, icons::Icon::Rocket),
                     (HudTab::Downloads, icons::Icon::Download),
                     (HudTab::Recording, icons::Icon::Video),
                     (HudTab::Agents, icons::Icon::Terminal),
@@ -1460,7 +1473,7 @@ impl SkarApp {
                     }
                     let active = self.active_tab == tab;
                     let badge = match tab {
-                        HudTab::Notifications if st.unread_notifications > 0 => Some(pal.danger),
+                        HudTab::Notifications if compact::has_unread_notifications(st) => Some(pal.danger),
                         // Waiting for you, or just working.
                         HudTab::Agents if agent_attention => Some(pal.warning),
                         HudTab::Agents if agent_running => Some(pal.accent),
@@ -1709,9 +1722,6 @@ impl SkarApp {
                 if self.dashboard_ui.draw(ui, st, &self.state, pal, self.expanded) {
                     self.settings_win.open_widgets();
                 }
-            }
-            HudTab::Launcher => {
-                launcher_tab::draw_launcher_tab(ui, st, &mut self.launcher_ui, pal)
             }
             HudTab::Downloads => downloads_tab::draw_downloads_tab(ui, st, pal),
             HudTab::Recording => {

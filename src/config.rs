@@ -294,7 +294,6 @@ pub struct EnabledTabs {
     pub shelf: bool,
     pub clipboard: bool,
     pub widgets: bool,
-    pub launcher: bool,
     pub downloads: bool,
     pub recording: bool,
     pub agents: bool,
@@ -311,7 +310,6 @@ struct StoredEnabledTabs {
     widgets: Option<bool>,
     perf: Option<bool>,
     focus: Option<bool>,
-    launcher: Option<bool>,
     downloads: Option<bool>,
     recording: Option<bool>,
     agents: Option<bool>,
@@ -328,7 +326,6 @@ impl From<StoredEnabledTabs> for EnabledTabs {
             widgets: stored
                 .widgets
                 .unwrap_or_else(|| stored.perf.unwrap_or(true) || stored.focus.unwrap_or(true)),
-            launcher: stored.launcher.unwrap_or(true),
             downloads: stored.downloads.unwrap_or(true),
             recording: stored.recording.unwrap_or(true),
             agents: stored.agents.unwrap_or(true),
@@ -351,7 +348,6 @@ impl EnabledTabs {
             crate::state::HudTab::Shelf => self.shelf,
             crate::state::HudTab::Clipboard => self.clipboard,
             crate::state::HudTab::Widgets => self.widgets,
-            crate::state::HudTab::Launcher => self.launcher,
             crate::state::HudTab::Downloads => self.downloads,
             crate::state::HudTab::Recording => self.recording,
             crate::state::HudTab::Agents => self.agents,
@@ -883,7 +879,7 @@ mod tests {
             assert_eq!(tabs.widgets, enabled);
             assert!(tabs.media);
         }
-        assert_eq!(EnabledTabs::default().enabled_count(), 10);
+        assert_eq!(EnabledTabs::default().enabled_count(), 9);
     }
 
     #[test]
