@@ -18,7 +18,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  build-ffmpeg:
+    name: Build Windows FFmpeg and source archive
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64-win32 nasm pkg-config
+      - run: bash scripts/build-ffmpeg-windows.sh target/ffmpeg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-build
+          path: target/ffmpeg/
+          if-no-files-found: error
+
   build-windows:
+    needs: build-ffmpeg
+    env:
+      SKAR_FFMPEG_BUNDLE: target/ffmpeg/ffmpeg.zip
     name: Build Windows (x86_64)
     runs-on: windows-latest
     steps:
@@ -31,6 +47,12 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-build
+          path: target/ffmpeg
+      - name: Verify embedded recorder
+        run: cargo test --locked services::recorder::bundled
       - name: Build release binary
         run: cargo build --release --locked
 
@@ -40,6 +62,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
           Copy-Item target/release/skar.exe dist/Skar-Windows-x86_64.exe
           Copy-Item target/release/skar.exe dist/bundle/skar.exe
+          Copy-Item target/ffmpeg/Skar-FFmpeg-source.tar dist/
+          Expand-Archive target/ffmpeg/ffmpeg.zip dist/bundle/FFmpeg-licenses
+          Remove-Item -LiteralPath dist/bundle/FFmpeg-licenses/ffmpeg.exe
           Copy-Item README.md dist/bundle/README.md
           Copy-Item LICENSE dist/bundle/LICENSE
           Copy-Item scripts/install-windows.ps1 dist/bundle/install-windows.ps1
@@ -55,6 +80,7 @@ jobs:
           path: |
             dist/Skar-Windows-x86_64.exe
             dist/Skar-Windows-x86_64.zip
+            dist/Skar-FFmpeg-source.tar
 
   build-linux:
     name: Build Linux (x86_64 AppImage, .deb, .tar.gz)
@@ -187,6 +213,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: "*-artifacts"
           merge-multiple: true
 
       - name: Generate SHA256 checksums

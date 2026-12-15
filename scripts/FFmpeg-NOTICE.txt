@@ -1,0 +1,14 @@
+Skar for Windows includes FFmpeg 9.1 and x264 0.165.3223 (0480cb0).
+Copyright the FFmpeg developers and the x264 project authors.
+FFmpeg runs as a separate program, built with libx264 under the GNU
+General Public License version 2 or later. See COPYING.GPLv2, LICENSE.md
+and x264-COPYING. Skar's own code remains MIT licensed.
+
+The corresponding source archives and build script are distributed in
+Skar-FFmpeg-source.tar alongside the matching Skar Windows release at
+https://github.com/aymq3/skar/releases . See scripts/build-ffmpeg-windows.sh
+in the Skar repository for the source URLs and SHA-256 checksums.
+
+To rebuild from the extracted source archive on Ubuntu, install build-essential,
+gcc-mingw-w64-x86-64-win32, nasm, pkg-config, python3 and xz-utils, then run
+SKAR_SOURCE_CACHE="$PWD" bash build-ffmpeg-windows.sh ./out

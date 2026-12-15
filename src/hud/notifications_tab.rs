@@ -479,6 +479,10 @@ fn open_notification_app(desktop_entry: &str) {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = desktop_entry;
+        if !desktop_entry.is_empty() && !desktop_entry.contains(['/', '\\', '"', '\0']) {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!(r"shell:AppsFolder\{desktop_entry}"))
+                .spawn();
+        }
     }
 }

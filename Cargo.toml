@@ -43,7 +43,22 @@ libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-core = "0.58"
 windows = { version = "0.58", features = [
+    "implement",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Networking_Connectivity",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Media_Devices",
+    "Win32_System_Power",
+    "Win32_System_JobObjects",
+    "Win32_System_RestartManager",
+    "Win32_System_Performance",
+    "Win32_Graphics_Dxgi",
+    "Win32_Security",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

@@ -346,19 +346,17 @@ pub(super) static SEARCH_INDEX: &[SettingMeta] = &[
         section: SettingsSection::Capture,
         keywords: "recording record screen video save folder directory path location",
     },
-    #[cfg(target_os = "linux")]
     SettingMeta {
         id: "record_system_sound",
         title: "Record system sound",
         section: SettingsSection::Capture,
-        keywords: "recording audio system sound desktop pipewire pulseaudio linux",
+        keywords: "recording audio system sound desktop wasapi windows pipewire pulseaudio linux",
     },
-    #[cfg(target_os = "linux")]
     SettingMeta {
         id: "record_microphone",
         title: "Record microphone",
         section: SettingsSection::Capture,
-        keywords: "recording audio microphone mic voice linux",
+        keywords: "recording audio microphone mic voice windows linux",
     },
     // Files ("Files & clipboard")
     SettingMeta {
@@ -723,9 +721,7 @@ mod tests {
             "capture_folder",
             "tab_recording",
             "recording_folder",
-            #[cfg(target_os = "linux")]
             "record_system_sound",
-            #[cfg(target_os = "linux")]
             "record_microphone",
             // Files
             "tab_shelf",

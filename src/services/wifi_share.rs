@@ -29,7 +29,12 @@ fn detect_lan_ip() -> String {
 
 /// Prefers the routed private address, then a private address on a physical-looking interface.
 fn pick_lan_ip(routed: Option<Ipv4Addr>, interfaces: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
-    if let Some(ip) = routed.filter(|ip| ip.is_private()) {
+    if let Some(ip) = routed.filter(|ip| {
+        ip.is_private()
+            && !interfaces
+                .iter()
+                .any(|(name, addr)| addr == ip && name == "tunnel")
+    }) {
         return Some(ip);
     }
     let virtual_iface = |name: &str| {
@@ -82,7 +87,34 @@ fn interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
 
 #[cfg(not(target_os = "linux"))]
 fn interface_ipv4s() -> Vec<(String, Ipv4Addr)> {
-    Vec::new()
+    use windows::Networking::Connectivity::NetworkInformation;
+    let Ok(hosts) = NetworkInformation::GetHostNames() else {
+        return vec![];
+    };
+    let mut result: Vec<_> = hosts
+        .into_iter()
+        .filter_map(|host| {
+            let ip = host.RawName().ok()?.to_string().parse::<Ipv4Addr>().ok()?;
+            let adapter = host.IPInformation().ok()?.NetworkAdapter().ok()?;
+            // Some VPNs present themselves as Ethernet. Check the hardware flag too.
+            use windows::Win32::NetworkManagement::IpHelper::*;
+            let mut row = MIB_IF_ROW2::default();
+            let guid = adapter.NetworkAdapterId().ok()?;
+            let physical = unsafe {
+                ConvertInterfaceGuidToLuid(&guid, &mut row.InterfaceLuid).is_err()
+                    || GetIfEntry2(&mut row).is_err()
+                    || row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
+            };
+            let name = match adapter.IanaInterfaceType().ok()? {
+                71 => "wifi",
+                6 if physical => "ethernet",
+                _ => "tunnel",
+            };
+            Some((name.to_owned(), ip))
+        })
+        .collect();
+    result.sort_by_key(|(name, _)| name != "wifi");
+    result
 }
 
 fn generate_token() -> String {
@@ -502,6 +534,11 @@ mod tests {
         // A routed private address wins.
         let routed = Some(Ipv4Addr::new(10, 0, 0, 5));
         assert_eq!(pick_lan_ip(routed, &ifaces), routed);
+        let vpn = vec![
+            ("tunnel".into(), Ipv4Addr::new(10, 0, 0, 5)),
+            ifaces[2].clone(),
+        ];
+        assert_eq!(pick_lan_ip(routed, &vpn), Some(ifaces[2].1));
         // A routed public address loses to a private LAN address.
         let public = Some(Ipv4Addr::new(203, 0, 113, 9));
         assert_eq!(pick_lan_ip(public, &ifaces), Some(Ipv4Addr::new(192, 168, 1, 42)));

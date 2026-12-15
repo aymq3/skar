@@ -62,9 +62,9 @@ use windows::Win32::UI::Shell::{
     NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
-    GetWindowLongW, GetWindowThreadProcessId, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DispatchMessageW, FindWindowExW, GetCursorPos, GetMessageW, GetWindowLongW,
+    GetWindowThreadProcessId, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, TrackPopupMenu,
     TranslateMessage, CW_USEDEFAULT, GWL_EXSTYLE, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
     IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SWP_FRAMECHANGED,
@@ -261,10 +261,15 @@ fn monitor_geometry(
 pub(crate) fn own_window(title: &str) -> Option<HWND> {
     let wide = to_wide(title);
     unsafe {
-        let hwnd = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())).ok()?;
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        (pid == std::process::id()).then_some(hwnd)
+        let mut hwnd = HWND::default();
+        loop {
+            hwnd = FindWindowExW(None, hwnd, PCWSTR::null(), PCWSTR(wide.as_ptr())).ok()?;
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() {
+                return Some(hwnd);
+            }
+        }
     }
 }
 
@@ -690,6 +695,21 @@ fn run_tray_thread() {
     }
 }
 
+// UserNotification exposes the visual binding but not ToastNotification.Priority.
+fn urgent_title(title: &str) -> bool {
+    let title = title.trim_start().to_ascii_lowercase();
+    [
+        "urgent:",
+        "[urgent]",
+        "critical:",
+        "[critical]",
+        "incoming call",
+        "alarm:",
+    ]
+    .iter()
+    .any(|tag| title.starts_with(tag))
+}
+
 fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
     let Ok(listener) = UserNotificationListener::Current() else {
         return;
@@ -723,12 +743,46 @@ fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
                                 .map(|s| s.to_string())
                                 .unwrap_or_else(|| "Windows".into());
 
+                            let app = n.AppInfo().ok();
+                            let desktop_entry = app
+                                .as_ref()
+                                .and_then(|a| a.AppUserModelId().ok())
+                                .map(|id| id.to_string())
+                                .filter(|id| !id.is_empty());
+                            let icon_rgba = app
+                                .as_ref()
+                                .and_then(app_logo)
+                                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                                .map(|img| {
+                                    let img = img.thumbnail(96, 96).into_rgba8();
+                                    (img.width(), img.height(), img.into_raw())
+                                });
+                            let mut urgent = false;
                             let mut title = String::new();
                             let mut body = String::new();
                             if let Ok(notif) = n.Notification() {
                                 if let Ok(visual) = notif.Visual() {
                                     if let Ok(template) = KnownNotificationBindings::ToastGeneric() {
                                         if let Ok(binding) = visual.GetBinding(&template) {
+                                            if let Ok(hints) = binding.Hints() {
+                                                urgent = ["scenario", "priority", "urgency"]
+                                                    .iter()
+                                                    .filter_map(|key| {
+                                                        hints.Lookup(&(*key).into()).ok()
+                                                    })
+                                                    .any(|v| {
+                                                        matches!(
+                                                            v.to_string()
+                                                                .to_ascii_lowercase()
+                                                                .as_str(),
+                                                            "alarm"
+                                                                | "incomingcall"
+                                                                | "urgent"
+                                                                | "high"
+                                                                | "critical"
+                                                        )
+                                                    });
+                                            }
                                             if let Ok(texts) = binding.GetTextElements() {
                                                 let tcount = texts.Size().unwrap_or(0);
                                                 if tcount >= 1 {
@@ -757,10 +811,12 @@ fn run_windows_notification_listener(tx: Sender<PlatformEvent>) {
                                     NotificationEntry {
                                         id: id as u64,
                                         app_name,
+                                        timestamp: Local::now(),
+                                        desktop_entry,
+                                        icon_rgba,
+                                        is_urgent: urgent || urgent_title(&title),
                                         title,
                                         body,
-                                        timestamp: Local::now(),
-                                        is_urgent: false,
                                         ..Default::default()
                                     },
                                 ));
@@ -860,6 +916,7 @@ fn read_smtc_session_info(
         title,
         artist,
         album,
+        desktop_entry: Some(player_name.clone()),
         player_name,
         status,
         position_secs,
@@ -867,7 +924,6 @@ fn read_smtc_session_info(
         timeline_anchor,
         duration_secs,
         art_url: None,
-        desktop_entry: None,
     }
 }
 
@@ -889,7 +945,7 @@ fn pick_best_smtc_session(
 
     if let Ok(cur) = mgr.GetCurrentSession() {
         let info = read_smtc_session_info(&cur);
-        if info.is_meaningful_media() {
+        if !super::is_media_player_filtered(&info.player_name) && info.is_meaningful_media() {
             if info.status == PlaybackStatus::Playing {
                 return Some((cur, info));
             }
@@ -902,7 +958,8 @@ fn pick_best_smtc_session(
         for i in 0..count {
             if let Ok(s) = sessions.GetAt(i) {
                 let info = read_smtc_session_info(&s);
-                if !info.is_meaningful_media() {
+                if super::is_media_player_filtered(&info.player_name) || !info.is_meaningful_media()
+                {
                     continue;
                 }
                 if info.status == PlaybackStatus::Playing {
@@ -918,16 +975,116 @@ fn pick_best_smtc_session(
     fallback
 }
 
+// Keep the subscriptions alive between clock samples. A session-list change
+// rebuilds the set before selecting the next player.
+struct MediaWatch {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    events: std::sync::mpsc::Receiver<()>,
+    changed: std::sync::Arc<AtomicBool>,
+    unsubscribe: Vec<Box<dyn FnOnce()>>,
+}
+
+impl Drop for MediaWatch {
+    fn drop(&mut self) {
+        for remove in self.unsubscribe.drain(..) {
+            remove();
+        }
+    }
+}
+
+impl MediaWatch {
+    fn new() -> Option<Self> {
+        use windows::Foundation::TypedEventHandler;
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .ok()?
+            .get()
+            .ok()?;
+        let (tx, events) = std::sync::mpsc::sync_channel(1);
+        let changed = std::sync::Arc::new(AtomicBool::new(false));
+        let mut unsubscribe: Vec<Box<dyn FnOnce()>> = Vec::new();
+        macro_rules! listen {
+            ($source:ident,$event:ident,$remove:ident,$refresh:expr) => {{
+                let tx = tx.clone();
+                let dirty = changed.clone();
+                let handler = TypedEventHandler::new(move |_, _| {
+                    if $refresh {
+                        dirty.store(true, Ordering::Release);
+                    }
+                    let _ = tx.try_send(());
+                    Ok(())
+                });
+                if let Ok(token) = $source.$event(&handler) {
+                    let source = $source.clone();
+                    unsubscribe.push(Box::new(move || {
+                        let _ = source.$remove(token);
+                    }));
+                }
+            }};
+        }
+        listen!(manager, SessionsChanged, RemoveSessionsChanged, true);
+        listen!(
+            manager,
+            CurrentSessionChanged,
+            RemoveCurrentSessionChanged,
+            false
+        );
+        if let Ok(sessions) = manager.GetSessions() {
+            for session in sessions {
+                listen!(
+                    session,
+                    MediaPropertiesChanged,
+                    RemoveMediaPropertiesChanged,
+                    false
+                );
+                listen!(
+                    session,
+                    PlaybackInfoChanged,
+                    RemovePlaybackInfoChanged,
+                    false
+                );
+            }
+        }
+        Some(Self {
+            manager,
+            events,
+            changed,
+            unsubscribe,
+        })
+    }
+}
+
+thread_local! {
+    static MEDIA_WATCH: std::cell::RefCell<Option<MediaWatch>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn wait_for_media_change(timeout: Duration) {
+    MEDIA_WATCH.with_borrow(|watch| {
+        if let Some(watch) = watch {
+            if !matches!(
+                watch.events.recv_timeout(timeout),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ) {
+                return;
+            }
+        }
+        std::thread::sleep(timeout);
+    });
+}
+
 pub fn query_media_info() -> MediaInfo {
-    let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
-        return MediaInfo::default();
-    };
-    let Ok(mgr) = mgr_op.get() else {
-        return MediaInfo::default();
-    };
-    pick_best_smtc_session(&mgr)
-        .map(|(_, info)| info)
-        .unwrap_or_default()
+    MEDIA_WATCH.with_borrow_mut(|watch| {
+        if watch
+            .as_ref()
+            .is_none_or(|w| w.changed.load(Ordering::Acquire) || w.manager.GetSessions().is_err())
+        {
+            *watch = MediaWatch::new();
+        }
+        watch
+            .as_ref()
+            .and_then(|w| pick_best_smtc_session(&w.manager))
+            .map(|(_, info)| info)
+            .unwrap_or_default()
+    })
 }
 
 pub fn fetch_media_art_bytes(_art_url: Option<&str>) -> Option<Vec<u8>> {
@@ -943,9 +1100,29 @@ pub fn fetch_media_art_bytes(_art_url: Option<&str>) -> Option<Vec<u8>> {
 fn read_smtc_thumbnail_bytes(
     props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
 ) -> Option<Vec<u8>> {
+    stream_bytes(props.Thumbnail().ok()?.OpenReadAsync().ok()?.get().ok()?)
+}
+
+pub fn app_logo(app: &windows::ApplicationModel::AppInfo) -> Option<Vec<u8>> {
+    stream_bytes(
+        app.DisplayInfo()
+            .ok()?
+            .GetLogo(windows::Foundation::Size {
+                Width: 96.,
+                Height: 96.,
+            })
+            .ok()?
+            .OpenReadAsync()
+            .ok()?
+            .get()
+            .ok()?,
+    )
+}
+
+fn stream_bytes(
+    stream: windows::Storage::Streams::IRandomAccessStreamWithContentType,
+) -> Option<Vec<u8>> {
     const MAX_THUMB_BYTES: u64 = 16 * 1024 * 1024;
-    let thumb_ref = props.Thumbnail().ok()?;
-    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
     let size = stream.Size().ok()?;
     if size == 0 || size > MAX_THUMB_BYTES {
         return None;
@@ -1008,7 +1185,7 @@ pub fn send_media_command(cmd: MediaCommand) {
     }
 }
 
-fn with_endpoint<F, T>(flow: windows::Win32::Media::Audio::EDataFlow, f: F) -> Option<T>
+pub(super) fn with_endpoint<F, T>(flow: windows::Win32::Media::Audio::EDataFlow, f: F) -> Option<T>
 where
     F: FnOnce(&IAudioEndpointVolume) -> Option<T>,
 {
@@ -1137,10 +1314,10 @@ pub fn query_gpu_telemetry() -> GpuTelemetry {
             }
         }
     }
-    GpuTelemetry {
+    super::telemetry_windows::gpu().unwrap_or_else(|| GpuTelemetry {
         name: "System GPU".into(),
         ..Default::default()
-    }
+    })
 }
 
 pub fn read_clipboard_files() -> Vec<PathBuf> {
@@ -1409,6 +1586,21 @@ mod window_clip_tests {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
     use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetClientRect, WS_POPUP};
+
+    #[test]
+    #[ignore = "requires Windows media session access"]
+    fn windows_live_media_subscription() {
+        let watch = MediaWatch::new().unwrap();
+        assert!(watch.unsubscribe.len() >= 2);
+        assert!(watch.manager.GetSessions().is_ok());
+    }
+
+    #[test]
+    fn explicit_notification_urgency() {
+        assert!(urgent_title(" [URGENT] Server offline"));
+        assert!(urgent_title("Incoming call from Jane"));
+        assert!(!urgent_title("No urgent updates"));
+    }
 
     #[test]
     fn clipping_the_pill_keeps_the_native_canvas_size() {

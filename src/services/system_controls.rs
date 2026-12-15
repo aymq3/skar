@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 const OSD_SUPPRESS: Duration = Duration::from_millis(1200);
 
 struct KeepAwakeGuard {
+    #[cfg(windows)]
+    _stop: std::sync::mpsc::Sender<()>,
     #[cfg(target_os = "linux")]
     child: std::process::Child,
 }
@@ -312,8 +314,23 @@ fn start_keep_awake() -> bool {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            // TODO(windows): SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED) on a dedicated thread.
-            *guard = Some(KeepAwakeGuard {});
+            use windows::Win32::System::Power::*;
+            let (stop, wait) = std::sync::mpsc::channel();
+            let (ready, started) = std::sync::mpsc::channel();
+            thread::spawn(move || unsafe {
+                let ok = SetThreadExecutionState(
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+                )
+                .0 != 0;
+                let _ = ready.send(ok);
+                if ok {
+                    let _ = wait.recv();
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            });
+            if started.recv() == Ok(true) {
+                *guard = Some(KeepAwakeGuard { _stop: stop });
+            }
         }
     }
     guard.is_some()

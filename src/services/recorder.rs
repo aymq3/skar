@@ -1,6 +1,10 @@
 //! Screen recording through `ffmpeg`. Everything public here returns at once and never takes the
 //! state lock, so drawing code can call it. A worker thread does the work.
 
+#[cfg(windows)]
+mod windows_capture;
+#[cfg(bundled_ffmpeg)]
+mod bundled;
 use crate::platform::{self, MonitorGeometry};
 use crate::state::AppStateHandle;
 use std::io::{self, Write};
@@ -171,13 +175,18 @@ fn build_ffmpeg_args_for(
         "-loglevel".to_owned(),
         "error".to_owned(),
         "-y".to_owned(),
-        "-thread_queue_size".to_owned(),
-        "512".to_owned(),
+    ];
+    // FFmpeg 9 accepts thread_queue_size only on the muxer. Windows uses
+    // gdigrab plus a clocked PCM pipe and needs no input queue override.
+    if !is_windows {
+        args.extend(["-thread_queue_size", "512"].map(String::from));
+    }
+    args.extend([
         "-analyzeduration".to_owned(),
         "0".to_owned(),
         "-probesize".to_owned(),
         "32".to_owned(),
-    ];
+    ]);
 
     if is_windows {
         args.extend([
@@ -194,6 +203,30 @@ fn build_ffmpeg_args_for(
             "-i".to_owned(),
             "desktop".to_owned(),
         ]);
+        if options.system_sound || options.microphone {
+            args.extend(
+                [
+                    "-probesize",
+                    "32",
+                    "-analyzeduration",
+                    "0",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                    "-shortest",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "160k",
+                ]
+                .map(String::from),
+            );
+        }
     } else {
         args.extend([
             "-f".to_owned(),
@@ -286,6 +319,8 @@ fn build_ffmpeg_args_for(
 }
 
 struct ActiveJob {
+    #[cfg(windows)]
+    capture: windows_capture::Capture,
     state: AppStateHandle,
     child: Child,
     output_path: PathBuf,
@@ -420,15 +455,16 @@ fn start_job(
         .unwrap_or_else(|| ":0".to_owned());
     let args = build_ffmpeg_args(&options, &display, &output_path);
 
-    let mut command = Command::new("ffmpeg");
-    command
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_child_process(&mut command);
-
-    let child = match command.spawn() {
+    let child = ffmpeg_command().and_then(|mut command| {
+        command
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_child_process(&mut command);
+        command.spawn()
+    });
+    let child = match child {
         Ok(child) => child,
         Err(err) => {
             crate::services::log::error(format!(
@@ -444,14 +480,35 @@ fn start_job(
                 if err.kind() == io::ErrorKind::NotFound {
                     r.ffmpeg_found = Some(false);
                 }
-                r.error = Some("Install ffmpeg to record".into());
+                r.error = Some(format!("Cannot start FFmpeg: {err}"));
             });
             return None;
         }
     };
 
+    #[cfg(windows)]
+    let (child, capture) = {
+        let mut child = child;
+        match windows_capture::Capture::attach(&mut child, options.system_sound, options.microphone)
+        {
+            Ok(capture) => (child, capture),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                remove_if_empty(&output_path);
+                ACTIVE.store(false, Ordering::Release);
+                update_state(&state, |r| {
+                    r.phase = Phase::Idle;
+                    r.error = Some(format!("Recording unavailable: {err}"));
+                });
+                return None;
+            }
+        }
+    };
     *ffmpeg_found = Some(true);
     Some(ActiveJob {
+        #[cfg(windows)]
+        capture,
         state,
         child,
         output_path,
@@ -465,6 +522,8 @@ fn stop_job(mut job: ActiveJob, state: &AppStateHandle) {
         r.phase = Phase::Saving;
     });
 
+    #[cfg(windows)]
+    job.capture.stop();
     if let Some(mut stdin) = job.child.stdin.take() {
         let _ = stdin.write_all(b"q");
         let _ = stdin.flush();
@@ -535,8 +594,27 @@ fn run_refresh(
     });
 }
 
+pub const FFMPEG_UNAVAILABLE: &str = if cfg!(bundled_ffmpeg) {
+    "Bundled FFmpeg unavailable. Check local cache permissions."
+} else {
+    "Install ffmpeg to record"
+};
+
+fn ffmpeg_command() -> io::Result<Command> {
+    #[cfg(bundled_ffmpeg)]
+    {
+        bundled::executable().map(Command::new)
+    }
+    #[cfg(not(bundled_ffmpeg))]
+    {
+        Ok(Command::new("ffmpeg"))
+    }
+}
+
 fn probe_ffmpeg() -> bool {
-    let mut command = Command::new("ffmpeg");
+    let Ok(mut command) = ffmpeg_command() else {
+        return false;
+    };
     command
         .arg("-version")
         .stdin(Stdio::null())
@@ -781,6 +859,20 @@ mod tests {
                 "[a]",
             ]
         }));
+    }
+
+    #[test]
+    fn windows_audio_inputs() {
+        for (system, mic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let args =
+                build_ffmpeg_args_for(&sample_opts(system, mic), "", Path::new("out.mp4"), true);
+            assert_eq!(
+                args.iter().filter(|s| *s == "pipe:0").count(),
+                usize::from(system || mic)
+            );
+            assert_eq!(args.iter().any(|s| s == "-shortest"), system || mic);
+            assert!(!args.iter().any(|s| s == "pulse" || s == "-thread_queue_size"));
+        }
     }
 
     #[test]

@@ -171,7 +171,6 @@ pub(super) fn draw(
                 resolve: crate::services::recorder::folder,
             },
         );
-        #[cfg(target_os = "linux")]
         {
             if g.toggle(
                 ui,

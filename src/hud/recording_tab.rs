@@ -90,7 +90,6 @@ pub fn draw_recording_tab(
                     platform::open_path_or_url(&recorder::folder(&st.config.recording_folder).display().to_string());
                 }
 
-                #[cfg(target_os = "linux")]
                 ui.add_enabled_ui(!active, |ui| {
                     let mic_on = st.config.record_microphone;
                     let (mic_icon, mic_bg, mic_fg, mic_tip) = if mic_on {
@@ -134,7 +133,7 @@ pub fn draw_recording_tab(
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
             ui.label(rich_semibold(
-                "Install ffmpeg to record",
+                recorder::FFMPEG_UNAVAILABLE,
                 12.0,
                 pal.text_secondary,
             ));

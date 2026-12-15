@@ -60,6 +60,7 @@ fn read_cpu_temp_c(components: &mut Components) -> Option<f32> {
     }
 
     // 2. Cross-platform sysinfo::Components fallback (Linux & Windows)
+    #[cfg(not(windows))]
     let mut fallback = None;
     for comp in components.list() {
         let lbl = comp.label().to_lowercase();
@@ -72,10 +73,14 @@ fn read_cpu_temp_c(components: &mut Components) -> Option<f32> {
         if lbl.contains("package") || lbl.contains("tctl") || lbl.contains("cpu") || lbl.contains("core 0") {
             return Some(t);
         }
+        #[cfg(not(windows))]
         if fallback.is_none() {
             fallback = Some(t);
         }
     }
+    #[cfg(windows)]
+    return platform::telemetry_windows::cpu_temperature();
+    #[cfg(not(windows))]
     fallback
 }
 

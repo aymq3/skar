@@ -171,7 +171,7 @@ Switch themes in **Settings → Appearance**. Choose Black, Liquid Glass, Midnig
 | Media | Control playback, follow synced lyrics, and see album art. While music plays, the collapsed notch shows a visualizer driven by the real sound, and can show the lyrics a few words at a time (**Settings → Collapsed bar → Playing text**). |
 | Controls | Show a volume and brightness pop-up in the HUD (optionally hiding the system one on Windows and Xfce), adjust both, switch audio outputs, toggle Wi-Fi, Bluetooth, Do Not Disturb, mic mute, keep awake, screen off, and dark mode, and view connected Bluetooth device batteries. |
 | File shelf | Drag files onto the HUD to keep them in the shelf or send them to your phone. Start QR Share to transfer files between your computer and phone over a local network. |
-| Recording | Record the whole screen with system sound and, if you turn it on, the microphone. Needs `ffmpeg` and, on Linux, an X11 session. Recordings are saved in Videos/Recordings unless you choose another folder in **Settings → Capture & recording**. On Windows, recordings have no sound. |
+| Recording | Record the whole screen with system sound and, if you turn it on, the microphone. Windows release builds include FFmpeg. Linux needs `ffmpeg` and an X11 session. Recordings are saved in Videos/Recordings unless you choose another folder in **Settings → Capture & recording**. On Windows, WASAPI captures the default output and optional default microphone. Allow desktop microphone access in Windows privacy settings to record your voice. |
 | Screen search | Press **Print Screen** (record any key or combination in **Settings → Capture & recording**) or open from the HUD/tray to select part of a display, annotate (pen, arrow, rectangle, text), copy (**Ctrl+C** / **Enter**), save (**Ctrl+S**), extract text, decode a QR code, translate text, or search by image. |
 | Widgets | Arrange clocks, a calendar, weather, system stats, disks, network, ping, battery, timers, a calculator, a photo, or a to-do list. Click the clock for a month view. Add ICS calendars and world clock cities in **Settings → Widgets**. |
 | Clipboard | Filter text, links, images, and file lists. Pin items to retain them across restarts. |
@@ -199,6 +199,14 @@ Reload the player tab. Supported sites include YouTube, YouTube Music, Spotify W
 To list and switch browser tabs from the palette on Linux, load the **Skar Tab Bridge** from `browser-extension/tabs/` the same way. It asks to read your tabs and talks only to Skar on this computer. Then enable **Browser tabs** in **Settings → Apps & palette** and open that category.
 
 The separate **Downloads Bridge** lives one level up in `browser-extension/` and requests permission to manage downloads. All three extensions are included in the ZIP and tarball. In a source checkout, look under [assets/browser-extension](https://github.com/aymq3/skar/tree/main/assets/browser-extension).
+
+### Windows desktop support
+
+The Windows portable EXE and ZIP include a recording-only [FFmpeg](https://ffmpeg.org/) executable with x264. On first use Skar extracts the helper and license files under `%LOCALAPPDATA%\skar\ffmpeg`. No separate installation, internet access or PATH change is required. FFmpeg runs as a separate process under GPL v2 or later. Download `Skar-FFmpeg-source.tar` from the same release for the corresponding sources and build instructions.
+
+Wi-Fi names, Bluetooth batteries and notifications depend on Windows privacy settings, device drivers and package permissions. Windows may deny notification access to an unpackaged build. Clicking a notification launches its registered app. Skar uses priority hints and explicit urgent titles when the listener omits the original toast priority.
+
+The output picker uses the undocumented Windows PolicyConfig interface. GPU load and dedicated memory use NVIDIA telemetry where available and Windows GPU counters otherwise. CPU temperature requires a CPU sensor exposed by Windows, LibreHardwareMonitor or OpenHardwareMonitor.
 
 ### Linux desktop support
 
@@ -243,6 +251,8 @@ cd skar
 cargo build --release --locked
 cargo test --locked
 ```
+
+To reproduce the Windows release with FFmpeg, run `bash scripts/build-ffmpeg-windows.sh target/ffmpeg` from Ubuntu or WSL in this checkout with the tools listed in [the notice](scripts/FFmpeg-NOTICE.txt). In Windows PowerShell set `$env:SKAR_FFMPEG_BUNDLE = "target/ffmpeg/ffmpeg.zip"` before the Cargo build. Development builds without that variable use FFmpeg from PATH.
 
 Run `target/release/skar.exe` on Windows or `target/release/skar` on Linux. To install with login startup enabled, run `.\scripts\install-windows.ps1 -Autostart` in PowerShell or `bash scripts/install-linux.sh --autostart` on Linux.
 
