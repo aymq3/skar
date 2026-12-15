@@ -126,6 +126,7 @@ fn linux_input() {
     let mut grabbed = [false; 2];
     let mut logged = [false; 2];
     let mut retry_at = Instant::now();
+    let mut was_wanted = false;
     // During a gesture, grab only the navigation keys (with Alt held). Never grab the
     // whole keyboard: the Alt release must reach the window manager and apps, or xfwm4
     // keeps treating Alt as held and ignores the activation that follows.
@@ -169,8 +170,10 @@ fn linux_input() {
         }
         let want = ENABLED.load(Ordering::Acquire);
         // While a shortcut is taken, look again every few seconds in case it's freed.
-        if grabbed != [want; 2] && (!want || Instant::now() >= retry_at) {
-            for (i, (masks, busy, name)) in directions.iter().enumerate() {
+        let retry = want && grabbed != [true; 2] && Instant::now() >= retry_at;
+        if want != was_wanted || retry {
+            was_wanted = want;
+            for (i, (masks, _, name)) in directions.iter().enumerate() {
                 if grabbed[i] == want {
                     continue;
                 }
@@ -186,19 +189,16 @@ fn linux_input() {
                     }
                 }
                 grabbed[i] = ok;
-                busy.store(want && !ok, Ordering::Release);
                 if want && !ok && !logged[i] {
                     crate::services::log::error(format!("shortcuts: {name} registration failed"));
                 }
                 logged[i] = want && !ok;
             }
+            for ((_, busy, _), grabbed) in directions.iter().zip(grabbed) {
+                busy.store(want && !grabbed, Ordering::Release);
+            }
             retry_at = Instant::now() + Duration::from_secs(3);
             let _ = conn.flush();
-        }
-        if !want {
-            for (_, busy, _) in &directions {
-                busy.store(false, Ordering::Release);
-            }
         }
         let event = match conn.poll_for_event() {
             Ok(Some(event)) => event,
