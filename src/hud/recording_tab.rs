@@ -133,7 +133,7 @@ pub fn draw_recording_tab(
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
             ui.label(rich_semibold(
-                "Install ffmpeg to record",
+                recorder::FFMPEG_UNAVAILABLE,
                 12.0,
                 pal.text_secondary,
             ));

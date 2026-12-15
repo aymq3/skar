@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod windows_capture;
+#[cfg(bundled_ffmpeg)]
+mod bundled;
 use crate::platform::{self, MonitorGeometry};
 use crate::state::AppStateHandle;
 use std::io::{self, Write};
@@ -173,13 +175,18 @@ fn build_ffmpeg_args_for(
         "-loglevel".to_owned(),
         "error".to_owned(),
         "-y".to_owned(),
-        "-thread_queue_size".to_owned(),
-        "512".to_owned(),
+    ];
+    // FFmpeg 9 accepts thread_queue_size only on the muxer. Windows uses
+    // gdigrab plus a clocked PCM pipe and needs no input queue override.
+    if !is_windows {
+        args.extend(["-thread_queue_size", "512"].map(String::from));
+    }
+    args.extend([
         "-analyzeduration".to_owned(),
         "0".to_owned(),
         "-probesize".to_owned(),
         "32".to_owned(),
-    ];
+    ]);
 
     if is_windows {
         args.extend([
@@ -199,8 +206,6 @@ fn build_ffmpeg_args_for(
         if options.system_sound || options.microphone {
             args.extend(
                 [
-                    "-thread_queue_size",
-                    "512",
                     "-probesize",
                     "32",
                     "-analyzeduration",
@@ -450,15 +455,16 @@ fn start_job(
         .unwrap_or_else(|| ":0".to_owned());
     let args = build_ffmpeg_args(&options, &display, &output_path);
 
-    let mut command = Command::new("ffmpeg");
-    command
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_child_process(&mut command);
-
-    let child = match command.spawn() {
+    let child = ffmpeg_command().and_then(|mut command| {
+        command
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_child_process(&mut command);
+        command.spawn()
+    });
+    let child = match child {
         Ok(child) => child,
         Err(err) => {
             crate::services::log::error(format!(
@@ -474,7 +480,7 @@ fn start_job(
                 if err.kind() == io::ErrorKind::NotFound {
                     r.ffmpeg_found = Some(false);
                 }
-                r.error = Some("Install ffmpeg to record".into());
+                r.error = Some(format!("Cannot start FFmpeg: {err}"));
             });
             return None;
         }
@@ -588,8 +594,27 @@ fn run_refresh(
     });
 }
 
+pub const FFMPEG_UNAVAILABLE: &str = if cfg!(bundled_ffmpeg) {
+    "Bundled FFmpeg unavailable. Check local cache permissions."
+} else {
+    "Install ffmpeg to record"
+};
+
+fn ffmpeg_command() -> io::Result<Command> {
+    #[cfg(bundled_ffmpeg)]
+    {
+        bundled::executable().map(Command::new)
+    }
+    #[cfg(not(bundled_ffmpeg))]
+    {
+        Ok(Command::new("ffmpeg"))
+    }
+}
+
 fn probe_ffmpeg() -> bool {
-    let mut command = Command::new("ffmpeg");
+    let Ok(mut command) = ffmpeg_command() else {
+        return false;
+    };
     command
         .arg("-version")
         .stdin(Stdio::null())
@@ -846,7 +871,7 @@ mod tests {
                 usize::from(system || mic)
             );
             assert_eq!(args.iter().any(|s| s == "-shortest"), system || mic);
-            assert!(!args.iter().any(|s| s == "pulse"));
+            assert!(!args.iter().any(|s| s == "pulse" || s == "-thread_queue_size"));
         }
     }
 

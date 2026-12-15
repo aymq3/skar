@@ -79,7 +79,13 @@ impl Capture {
     }
 }
 
+#[cfg(test)]
+static PEAKS: [std::sync::atomic::AtomicU16; 2] =
+    [const { std::sync::atomic::AtomicU16::new(0) }; 2];
+
 struct Input {
+    #[cfg(test)]
+    microphone: bool,
     reader: IAudioCaptureClient,
     _client: IAudioClient,
 }
@@ -116,6 +122,8 @@ unsafe fn open(system: bool, mic: bool) -> windows::core::Result<Vec<Input>> {
         let reader = client.GetService()?;
         client.Start()?;
         inputs.push(Input {
+            #[cfg(test)]
+            microphone: flow == eCapture,
             reader,
             _client: client,
         });
@@ -173,11 +181,14 @@ unsafe fn pump(
                     } else {
                         (timestamp as i64 - origin) * 48 / 10000
                     };
-                    mix(
-                        &mut pending,
-                        frame - written,
-                        std::slice::from_raw_parts(data.cast(), frames as usize * 2),
-                    );
+                    let samples: &[i16] =
+                        std::slice::from_raw_parts(data.cast(), frames as usize * 2);
+                    #[cfg(test)]
+                    if let Some(peak) = samples.iter().map(|s| s.unsigned_abs()).max() {
+                        PEAKS[usize::from(input.microphone)]
+                            .fetch_max(peak, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    mix(&mut pending, frame - written, samples);
                 }
                 reader.ReleaseBuffer(frames)?;
             }
@@ -206,8 +217,8 @@ mod tests {
     #[test]
     #[ignore = "requires ffmpeg and a Windows audio endpoint"]
     fn windows_live_loopback() {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new("ffmpeg");
+        use std::process::Stdio;
+        let mut cmd = super::super::ffmpeg_command().unwrap();
         super::super::configure_child_process(&mut cmd);
         // Exercise the real gdigrab and audio arguments on a small crop.
         // Discard encoded frames rather than leaving a desktop recording.
@@ -252,10 +263,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires ffmpeg on PATH"]
+    #[ignore = "requires ffmpeg"]
     fn windows_live_job_cleanup() {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new("ffmpeg");
+        use std::process::Stdio;
+        let mut cmd = super::super::ffmpeg_command().unwrap();
         super::super::configure_child_process(&mut cmd);
         let mut child = cmd
             .args([
@@ -284,7 +295,8 @@ mod tests {
                 HANDLE(child.as_raw_handle()),
                 HANDLE(capture._job.as_raw_handle()),
                 &mut member,
-            ).unwrap();
+            )
+            .unwrap();
         }
         assert!(member.as_bool());
         // A job close can report exit code 0. Verify the ten-second process
@@ -304,4 +316,98 @@ mod tests {
         mix(&mut frames, -1, &[1, 2, 3, 4]);
         assert_eq!(frames, [3, 4, 0, 0, 40000, 0, 1, 2, 0, 0]);
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "captures the default mic, system sound and a small desktop crop; requires ffprobe"]
+fn windows_live_mixed_recording() {
+    use super::{build_ffmpeg_args, configure_child_process, ffmpeg_command, Options};
+    use std::{
+        process::{Command, Stdio},
+        sync::atomic::Ordering,
+    };
+    struct Temporary(std::path::PathBuf);
+    impl Drop for Temporary {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let probe = std::env::var_os("SKAR_TEST_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    let file =
+        Temporary(std::env::temp_dir().join(format!("skar-test-{}.mp4", std::process::id())));
+    let options = Options {
+        area: crate::platform::MonitorGeometry {
+            x: 0,
+            y: 0,
+            width: 160,
+            height: 120,
+        },
+        system_sound: true,
+        microphone: true,
+    };
+    let mut cmd = ffmpeg_command().unwrap();
+    configure_child_process(&mut cmd);
+    assert!(super::probe_ffmpeg());
+    let mut child = cmd
+        .args(build_ffmpeg_args(&options, "", &file.0))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for p in &PEAKS {
+        p.store(0, Ordering::Relaxed);
+    }
+    let mut capture = Capture::attach(&mut child, true, true).unwrap();
+    println!("Capturing both sources for four seconds");
+    std::thread::sleep(Duration::from_secs(4));
+    capture.stop();
+    for _ in 0..100 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(child.try_wait().unwrap().is_some_and(|s| s.success()));
+    let system = PEAKS[0].load(Ordering::Relaxed);
+    let mic = PEAKS[1].load(Ordering::Relaxed);
+    println!("Input peaks (16-bit PCM): system {system}, mic {mic}");
+    let output = Command::new(probe)
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_name,duration,nb_read_frames,sample_rate,channels",
+            "-of",
+            "json",
+        ])
+        .arg(&file.0)
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    println!("{info}");
+    let streams = info["streams"].as_array().unwrap();
+    let duration = |codec: &str| {
+        let s = streams.iter().find(|s| s["codec_name"] == codec).unwrap();
+        assert!(
+            s["nb_read_frames"]
+                .as_str()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+                > 90
+        );
+        s["duration"].as_str().unwrap().parse::<f64>().unwrap()
+    };
+    assert!(streams
+        .iter()
+        .any(|s| s["codec_name"] == "aac" && s["sample_rate"] == "48000" && s["channels"] == 2));
+    let video = duration("h264");
+    let audio = duration("aac");
+    assert!((3.7..4.5).contains(&video) && (audio - video).abs() < 0.15);
+    assert!(
+        system > 0 && mic > 0,
+        "play audio and enable the microphone for this test"
+    );
 }
