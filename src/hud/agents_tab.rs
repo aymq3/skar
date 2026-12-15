@@ -19,7 +19,7 @@ const LIST_HEIGHT: f32 = ROW_HEIGHT * 3.0 + ROW_GAP * 2.0;
 
 pub fn draw_agents_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
     let total = st.agents.len();
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     for agent in &st.agents {
         counts[agent.status.sort_rank() as usize] += 1;
     }
@@ -74,12 +74,12 @@ pub fn draw_agents_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
         ui.add_space(34.0);
         ui.vertical_centered(|ui| {
             ui.label(rich_semibold(
-                "No recent agent activity",
+                "No agents running",
                 14.0,
                 pal.text_primary,
             ));
             ui.label(rich_medium(
-                "Agent tasks appear here when work starts.",
+                "Agents appear here when you open them.",
                 11.0,
                 pal.text_secondary,
             ));
@@ -176,6 +176,7 @@ fn draw_agent_row(
         AgentStatus::NeedsAttention => pal.warning,
         AgentStatus::Running => pal.accent,
         AgentStatus::Finished => pal.success,
+        AgentStatus::Open => pal.text_secondary,
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 12, pal.surface);
@@ -232,10 +233,30 @@ fn draw_agent_row(
         0.0
     };
     let project_left = right - project_width;
-    let detail_rect = Rect::from_min_max(
+    let mut detail_rect = Rect::from_min_max(
         pos2(main_left, detail_y),
         pos2(project_left - 7.0, rect.bottom() - 5.0),
     );
+    let status_icon = match agent.status {
+        AgentStatus::NeedsAttention => Some(Icon::AlertCircle),
+        AgentStatus::Finished => Some(Icon::CheckCircle),
+        AgentStatus::Running | AgentStatus::Open => None,
+    };
+    if let Some(icon) = status_icon {
+        let center = pos2(main_left + 5.5, detail_rect.center().y);
+        paint_icon(ui.painter(), icon, center, 11.0, color);
+        detail_rect.min.x += 16.0;
+    }
+    // A title says what the agent is working on, so name the tool next to its status.
+    if agent.title.is_some() {
+        let [red, green, blue] = agent.harness.accent_rgb();
+        let accent = Color32::from_rgb(red, green, blue);
+        let name = agent.harness.display_name();
+        let width = draw_line(ui, detail_rect, name, Align::Min, 11.0, accent)
+            .rect
+            .width();
+        detail_rect.min.x += width + 8.0;
+    }
     let detail = if agent.detail.trim().is_empty() {
         agent.status.label()
     } else {
@@ -285,18 +306,18 @@ fn draw_agent_icon(ui: &Ui, row: Rect, agent: &AgentEntry, status: Color32) {
     painter.rect_stroke(
         rect,
         10,
-        Stroke::new(1.2_f32, status.gamma_multiply(0.85)),
+        Stroke::new(
+            1.2_f32,
+            // Nothing to report, so only the tool's own colour shows.
+            if agent.status == AgentStatus::Open {
+                Color32::TRANSPARENT
+            } else {
+                status.gamma_multiply(0.85)
+            },
+        ),
         StrokeKind::Inside,
     );
     paint_icon(painter, Icon::Terminal, center, 15.0, accent);
-    let badge = rect.right_bottom() - vec2(1.0, 2.0);
-    match agent.status {
-        AgentStatus::NeedsAttention => paint_icon(painter, Icon::AlertCircle, badge, 12.0, status),
-        AgentStatus::Finished => paint_icon(painter, Icon::CheckCircle, badge, 12.0, status),
-        AgentStatus::Running => {
-            painter.circle_filled(badge, 2.7, status);
-        }
-    }
 }
 
 fn draw_line(

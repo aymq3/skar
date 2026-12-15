@@ -46,6 +46,12 @@ foreach ($lnk in $shortcuts) {
     }
 }
 
+# Take Skar's hooks out of the connected agents before its program goes away
+$skarExe = Join-Path $env:LOCALAPPDATA "Skar\skar.exe"
+if (Test-Path -LiteralPath $skarExe) {
+    Start-Process -FilePath $skarExe -ArgumentList "--disconnect-agents" -Wait -WindowStyle Hidden
+}
+
 # 4. Purge installed binary, cache, and config directories
 $dirsToPurge = @(
     (Join-Path $env:LOCALAPPDATA "Skar"),

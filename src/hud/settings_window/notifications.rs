@@ -32,6 +32,7 @@ pub(super) fn draw(
         st.unread_notifications
     );
     let mut clear_all = false;
+    let any_stored = !st.notifications.is_empty();
     setting_row(
         ui,
         pal,
@@ -40,6 +41,9 @@ pub(super) fn draw(
         "Notification history",
         Some(history.as_str()),
         |ui| {
+            if !any_stored {
+                ui.disable();
+            }
             clear_all = widgets::pill_button(
                 ui,
                 "Clear All",

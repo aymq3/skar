@@ -16,6 +16,7 @@ impl Editor {
         &mut self,
         ui: &mut Ui,
         st: &mut SharedState,
+        slider_dirty: &mut bool,
         p: &SettingsPalette,
         h: Option<(&'static str, Instant)>,
     ) {
@@ -116,30 +117,32 @@ impl Editor {
                     "Paste into previous app",
                     Some("For snippets, emoji, clips and dictation."),
                 );
-                for (id, name, val, range) in [
-                    ("cmd_rows", "Visible results", &mut prefs.rows, 4..=10),
+                let initial = &defaults().commands;
+                for (id, name, val, default, range) in [
+                    ("cmd_rows", "Visible results", &mut prefs.rows, initial.rows, 4..=10),
                     (
                         "cmd_volume",
                         "Volume key presses per step",
-                        &mut prefs.volume_step,
+                        &mut prefs.volume_step, initial.volume_step,
                         1..=5,
                     ),
                     (
                         "cmd_precision",
                         "Calculator decimal places",
-                        &mut prefs.precision,
+                        &mut prefs.precision, initial.precision,
                         0..=12,
                     ),
-                    ("cmd_depth", "Subfolder depth", &mut prefs.depth, 0..=10),
+                    ("cmd_depth", "Subfolder depth", &mut prefs.depth, initial.depth, 0..=10),
                     (
                         "cmd_clip_limit",
                         "Unpinned clipboard items",
-                        &mut prefs.clipboard_limit,
+                        &mut prefs.clipboard_limit, initial.clipboard_limit,
                         1..=200,
                     ),
                 ] {
                     setting_row(ui, p, h, id, name, None, |ui| {
                         ui.add(egui::Slider::new(val, range));
+                        reset_button(ui, p, val, default);
                     });
                 }
                 subsection_header(ui, p, "File search");
@@ -280,8 +283,6 @@ impl Editor {
                 }
             }
         }
-        if *prefs != before {
-            st.config.save();
-        }
+        *slider_dirty |= *prefs != before;
     }
 }

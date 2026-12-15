@@ -9,6 +9,13 @@ pub(super) struct CaptureUi {
 }
 
 impl CaptureUi {
+    pub(super) fn is_recording(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        return self.recorder.is_some();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        false
+    }
+
     /// Frees the keyboard when the page is left mid-recording.
     pub(super) fn stop_recording(&mut self) {
         #[cfg(any(windows, target_os = "linux"))]
@@ -138,6 +145,25 @@ pub(super) fn draw(
         Some(&folder_desc),
         |ui| {
             let picking = capture_folder_rx.is_some();
+            let open = widgets::icon_btn(
+                ui,
+                Icon::Folder,
+                20.0,
+                Color32::TRANSPARENT,
+                pal.text_secondary,
+                "Open folder",
+            );
+            if open.clicked() {
+                let folder = crate::hud::screen_search::screenshot_folder(&st.config.capture_folder);
+                // It may not exist before the first screenshot.
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => platform::open_path_or_url(&folder.to_string_lossy()),
+                    Err(err) => st.set_status(format!("Couldn't open the folder: {err}")),
+                }
+            }
+            if !picking && reset_button(ui, pal, &mut st.config.capture_folder, String::new()) {
+                st.config.save();
+            }
             if ui
                 .add_enabled(!picking, egui::Button::new("Choose…"))
                 .clicked()
@@ -155,17 +181,19 @@ pub(super) fn draw(
     );
     subsection_header(ui, pal, "Interaction");
 
-    if toggle_row(
-        ui,
-        pal,
-        highlight,
-        "hover_expand",
-        &mut st.config.hover_expand,
-        "Hover to expand",
-        Some("Expand after hovering briefly"),
-    ) {
-        st.config.save();
-    }
+    ui.add_enabled_ui(!st.config.open_on_click_only, |ui| {
+        if toggle_row(
+            ui,
+            pal,
+            highlight,
+            "hover_expand",
+            &mut st.config.hover_expand,
+            "Hover to expand",
+            Some("Expand after hovering briefly"),
+        ) {
+            st.config.save();
+        }
+    });
     if toggle_row(
         ui,
         pal,
@@ -177,7 +205,8 @@ pub(super) fn draw(
     ) {
         st.config.save();
     }
-    ui.add_enabled_ui(!st.config.open_on_click_only, |ui| {
+    let opens_on_hover = st.config.hover_expand && !st.config.open_on_click_only;
+    ui.add_enabled_ui(opens_on_hover, |ui| {
         let mut delay_ms = st.config.hover_delay_ms as f32;
         let (changed_d, commit_d) = slider_row(
             ui,
@@ -187,6 +216,7 @@ pub(super) fn draw(
             "Hover delay",
             Some("How long to hover before expanding"),
             &mut delay_ms,
+            defaults().hover_delay_ms as f32,
             0.0,
             1000.0,
             " ms",
@@ -278,23 +308,19 @@ pub(super) fn draw(
         if st.config.browser_auto_hide {
             let cfg = &mut st.config;
             let mut changed = false;
-            setting_row(
+            slider_row(
                 ui,
                 pal,
                 highlight,
                 "browser_bar_length",
                 "Bar length",
                 None,
-                |ui| {
-                    ui.spacing_mut().slider_width = 140.0;
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut cfg.browser_bar_length, access::LENGTH)
-                                .fixed_decimals(0)
-                                .suffix(" px"),
-                        )
-                        .changed();
-                },
+                &mut cfg.browser_bar_length,
+                defaults().browser_bar_length,
+                *access::LENGTH.start(),
+                *access::LENGTH.end(),
+                " px",
+                slider_dirty,
             );
             let accent =
                 ThemePalette::from_config(cfg.theme, cfg.pastel_palette, &cfg.custom_theme).accent;
@@ -339,6 +365,12 @@ pub(super) fn draw(
                                 .suffix(" s"),
                         )
                         .changed();
+                    changed |= reset_button(
+                        ui,
+                        pal,
+                        &mut cfg.browser_hover_seconds,
+                        defaults().browser_hover_seconds,
+                    );
                 },
             );
             let (preview, _) =
@@ -353,9 +385,7 @@ pub(super) fn draw(
                 cfg.browser_bar_length.min(preview.width()),
                 color,
             );
-            if changed {
-                cfg.save();
-            }
+            *slider_dirty |= changed;
         }
     });
     if toggle_row(

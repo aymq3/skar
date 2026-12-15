@@ -724,7 +724,7 @@ impl Session {
             .options
             .folder
             .clone()
-            .unwrap_or_else(default_screenshots_dir);
+            .unwrap_or_else(|| screenshot_folder(""));
         let save_file_name = default_file_name();
         let save_without_asking = self.options.save_without_asking;
         let receiver = run_worker(ctx, move || match job {
@@ -799,6 +799,14 @@ impl Handle {
             Handle::Top | Handle::Bottom => CursorIcon::ResizeVertical,
             Handle::Left | Handle::Right => CursorIcon::ResizeHorizontal,
         }
+    }
+}
+
+/// Where screenshots are saved. `chosen` is the setting, empty when unset.
+pub fn screenshot_folder(chosen: &str) -> PathBuf {
+    match chosen.trim() {
+        "" => default_screenshots_dir(),
+        folder => PathBuf::from(folder),
     }
 }
 

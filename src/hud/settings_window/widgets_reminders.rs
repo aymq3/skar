@@ -288,21 +288,18 @@ fn draw_reminders(
     if add {
         if title.trim().is_empty() {
             st.set_status("Enter a reminder title first");
-        } else {
+        } else if let Some(interval_minutes) = parse_minutes(interval) {
             st.config.reminders.push(InGameReminder {
                 id: format!("rem-{}", chrono::Local::now().timestamp_millis()),
                 title: title.trim().to_owned(),
-                interval_minutes: interval
-                    .trim()
-                    .trim_end_matches('m')
-                    .parse::<u32>()
-                    .unwrap_or(30)
-                    .max(1),
+                interval_minutes,
                 enabled: true,
             });
             title.clear();
             interval.clear();
             changed = true;
+        } else {
+            st.set_status("Enter an interval like 30m or 2h");
         }
     }
 
@@ -346,6 +343,21 @@ fn draw_reminders(
     }
 }
 
+/// Reads `45`, `30m`, `2h` or `1h 30m`. Blank means the 30 minutes shown as the hint.
+fn parse_minutes(text: &str) -> Option<u32> {
+    let text: String = text.to_lowercase().split_whitespace().collect();
+    if text.is_empty() {
+        return Some(30);
+    }
+    let (hours, minutes) = text.split_once('h').unwrap_or(("0", &text));
+    let minutes = match minutes.strip_suffix('m').unwrap_or(minutes) {
+        "" if text.contains('h') => 0,
+        minutes => minutes.parse::<u32>().ok()?,
+    };
+    let total = hours.parse::<u32>().ok()?.checked_mul(60)?.checked_add(minutes)?;
+    (total > 0).then_some(total)
+}
+
 fn value_row(
     ui: &mut Ui,
     pal: &SettingsPalette,
@@ -365,4 +377,25 @@ fn value_row(
             .truncate(),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_minutes;
+
+    #[test]
+    fn reads_reminder_intervals() {
+        for (text, minutes) in [
+            ("", Some(30)),
+            ("45", Some(45)),
+            ("30m", Some(30)),
+            ("2h", Some(120)),
+            ("1h 30m", Some(90)),
+            ("0", None),
+            ("m", None),
+            ("soon", None),
+        ] {
+            assert_eq!(parse_minutes(text), minutes, "{text}");
+        }
+    }
 }

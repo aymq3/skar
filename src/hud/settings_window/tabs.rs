@@ -126,7 +126,7 @@ pub(super) fn draw(
         "tab_agents",
         Icon::Terminal,
         "AI Agents",
-        "Live status for Claude Code, Codex, Gemini, Antigravity, T3 Code & more",
+        "Live status for Claude Code, Codex, Grok Build, OpenCode & more",
         &mut st.config.enabled_tabs.agents,
     );
     hairline(ui, pal);
@@ -157,7 +157,7 @@ fn tab_row(
     subtitle: &str,
     value: &mut bool,
 ) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
+    let (rect, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
     if is_highlighted(highlight, id) {
         if should_scroll_highlight(highlight, id) {
             ui.scroll_to_rect(rect, Some(Align::Center));
@@ -171,6 +171,7 @@ fn tab_row(
             .max_rect(rect)
             .id_salt(("tab_row", id)),
         |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.horizontal_centered(|ui| {
                 let (badge, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
@@ -202,5 +203,5 @@ fn tab_row(
             });
         },
     );
-    changed
+    changed | toggled_by_row(row, value)
 }

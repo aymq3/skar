@@ -120,6 +120,7 @@ pub(super) fn draw(
             "Backdrop blur",
             None,
             &mut st.config.media_blur_pct,
+            defaults().media_blur_pct,
             0.0,
             100.0,
             "%",

@@ -15,6 +15,9 @@ use egui::{Pos2, ViewportBuilder, WindowLevel};
 use std::sync::{Arc, Mutex};
 
 fn main() -> eframe::Result<()> {
+    if services::agents::hooks::run_from_args() {
+        return Ok(());
+    }
     let config = AppConfig::load();
     if std::env::args().nth(1).as_deref() == Some("dmenu") {
         return commands::menu::run(config);

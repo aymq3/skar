@@ -76,6 +76,7 @@ pub(super) fn draw(
             "Glass frost",
             Some("Blur intensity behind the glass surface"),
             &mut st.config.glass_frost_pct,
+            defaults().glass_frost_pct,
             0.0,
             100.0,
             "%",
@@ -95,6 +96,7 @@ pub(super) fn draw(
             "Glass tint opacity",
             Some("Dark scrim density for text readability"),
             &mut st.config.glass_opacity_pct,
+            defaults().glass_opacity_pct,
             0.0,
             100.0,
             "%",
@@ -109,7 +111,7 @@ pub(super) fn draw(
     }
 
     if st.config.theme == ThemeKind::Custom {
-        draw_custom_colors(ui, st, pal, highlight);
+        draw_custom_colors(ui, st, slider_dirty, pal, highlight);
         if toggle_row(
             ui,
             pal,
@@ -161,6 +163,7 @@ pub(super) fn draw(
             "Top margin",
             None,
             &mut st.config.top_offset_px,
+            defaults().top_offset_px,
             4.0,
             36.0,
             " px",
@@ -188,6 +191,7 @@ pub(super) fn draw(
         "Idle width",
         None,
         &mut st.config.compact_width_px,
+            defaults().compact_width_px,
         150.0,
         360.0,
         " px",
@@ -207,6 +211,7 @@ pub(super) fn draw(
         "Idle height",
         None,
         &mut st.config.compact_height_px,
+            defaults().compact_height_px,
         22.0,
         44.0,
         " px",
@@ -569,6 +574,7 @@ fn draw_theme_card(
 fn draw_custom_colors(
     ui: &mut Ui,
     st: &mut SharedState,
+    slider_dirty: &mut bool,
     pal: &SettingsPalette,
     highlight: Option<(&'static str, Instant)>,
 ) {
@@ -612,7 +618,7 @@ fn draw_custom_colors(
             });
             if changed {
                 st.style_dirty = true;
-                st.config.save();
+                *slider_dirty = true;
             }
         },
     );

@@ -1,5 +1,5 @@
 use crate::config::{
-    DisplayMode, EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette,
+    AppConfig, DisplayMode, EnabledTabs, HudShape, InGameReminder, MediaRightSlot, NotchSlot, PastelPalette,
     ThemeKind, WidgetKind,
 };
 use crate::hud::icons::{paint_icon, Icon};
@@ -16,6 +16,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 const SIDEBAR_WIDTH: f32 = 216.0;
+const SIDEBAR_FOOTER_HEIGHT: f32 = 128.0;
 const ACCENT: Color32 = Color32::from_rgb(35, 131, 226);
 
 #[cfg(target_os = "windows")]
@@ -432,7 +433,13 @@ static SEARCH_INDEX: &[SettingMeta] = &[
         id: "tab_agents",
         title: "AI Agents",
         section: SettingsSection::Tabs,
-        keywords: "ai agents claude codex gemini opencode aider cursor windsurf copilot cline goose t3code antigravity agy harness status tab module",
+        keywords: "ai agents claude codex gemini opencode aider grok cursor windsurf copilot cline goose t3code antigravity agy harness status tab module",
+    },
+    SettingMeta {
+        id: "agent_hooks",
+        title: "Agent connections",
+        section: SettingsSection::Tabs,
+        keywords: "connect disconnect hooks ai agents claude code antigravity agy codex grok cursor copilot gemini status",
     },
     SettingMeta {
         id: "tab_notifications",
@@ -550,6 +557,10 @@ pub struct SettingsWindowState {
     pub open: bool,
     section: SettingsSection,
     search_query: String,
+    /// The highlighted search result.
+    search_selected: usize,
+    /// A text field was focused in the last frame, so Esc belongs to it.
+    typing: bool,
     city_draft: String,
     city_initialized: bool,
     position_initialized: bool,
@@ -559,11 +570,13 @@ pub struct SettingsWindowState {
     reminder_interval: String,
     ping_draft: Option<String>,
     capture_ui: behavior::CaptureUi,
+    agent_hooks: agent_hooks::AgentHooksUi,
     wayland_banner_dismissed: bool,
     monitors: Vec<platform::MonitorInfo>,
     monitors_refreshed_at: Option<Instant>,
 }
 
+mod agent_hooks;
 mod appearance;
 mod behavior;
 mod command_settings;
@@ -649,6 +662,17 @@ impl SettingsWindowState {
             let pal = SettingsPalette::from_light(is_light);
             apply_settings_visuals(vctx, &pal);
 
+            let esc_is_free = !self.typing
+                && self.search_query.is_empty()
+                && !self.capture_ui.is_recording()
+                && !vctx.memory(|memory| memory.any_popup_open());
+            if vctx.input(|i| {
+                (esc_is_free && i.key_pressed(egui::Key::Escape))
+                    || (i.modifiers.command && i.key_pressed(egui::Key::W))
+            }) {
+                keep_open = false;
+            }
+
             egui::SidePanel::left("settings_sidebar")
                 .resizable(false)
                 .exact_width(SIDEBAR_WIDTH)
@@ -665,7 +689,11 @@ impl SettingsWindowState {
                     }
                     paint_workspace_header(ui, &pal, workspace_rect);
 
+                    let before = self.search_query.clone();
                     draw_search_bar(ui, vctx, &pal, &mut self.search_query);
+                    if self.search_query != before {
+                        self.search_selected = 0;
+                    }
 
                     let query = self.search_query.trim().to_lowercase();
                     if query.is_empty() {
@@ -673,7 +701,7 @@ impl SettingsWindowState {
                             self.section = section;
                         }
                     } else {
-                        self.draw_search_results(ui, vctx, &pal, &query);
+                        self.draw_search_results(ui, vctx, &pal, &query, &st.config);
                     }
 
                     draw_sidebar_footer(ui, &pal, &mut st, &mut keep_open);
@@ -726,10 +754,17 @@ impl SettingsWindowState {
                                             );
                                         }
                                         SettingsSection::Commands => {
-                                            self.commands.draw(ui, &mut st, &pal, highlight);
+                                            self.commands.draw(
+                                                ui,
+                                                &mut st,
+                                                &mut self.slider_dirty,
+                                                &pal,
+                                                highlight,
+                                            );
                                         }
                                         SettingsSection::Tabs => {
                                             tabs::draw(ui, &mut st, &pal, highlight);
+                                            self.agent_hooks.draw(ui, &pal, highlight);
                                         }
                                         SettingsSection::MediaWeather => media_weather::draw(
                                             ui,
@@ -779,6 +814,13 @@ impl SettingsWindowState {
                 ],
                 Stroke::new(1.0_f32, pal.hairline),
             );
+
+            self.typing = vctx.memory(|memory| memory.focused().is_some());
+            // Dragging a slider changes it every frame; write the file once, at the end.
+            if self.slider_dirty && (!keep_open || !vctx.input(|i| i.pointer.any_down())) {
+                self.slider_dirty = false;
+                st.config.save();
+            }
         });
 
         if !keep_open {
@@ -787,12 +829,12 @@ impl SettingsWindowState {
         }
     }
 
-    fn jump_to(&mut self, meta: &SettingMeta) {
+    fn jump_to(&mut self, meta: &SettingMeta, config: &AppConfig) {
         self.section = meta.section;
         if meta.section == SettingsSection::Commands {
             self.commands.open_general();
         }
-        self.highlight_key = Some((meta.id, Instant::now()));
+        self.highlight_key = Some((visible_row(meta.id, config), Instant::now()));
         self.search_query.clear();
     }
 
@@ -802,11 +844,9 @@ impl SettingsWindowState {
         ctx: &egui::Context,
         pal: &SettingsPalette,
         query: &str,
+        config: &AppConfig,
     ) {
-        let matches: Vec<&'static SettingMeta> = SEARCH_INDEX
-            .iter()
-            .filter(|meta| meta_matches(meta, query))
-            .collect();
+        let matches = search_settings(query);
 
         ui.add_space(10.0);
         if matches.is_empty() {
@@ -818,25 +858,78 @@ impl SettingsWindowState {
             return;
         }
 
+        let step = ctx.input(|i| {
+            i.num_presses(egui::Key::ArrowDown) as isize - i.num_presses(egui::Key::ArrowUp) as isize
+        });
+        self.search_selected = self
+            .search_selected
+            .saturating_add_signed(step)
+            .min(matches.len() - 1);
+
         let mut jump = None;
-        for meta in &matches {
-            if search_result_row(ui, pal, meta) {
-                jump = Some(*meta);
-            }
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("settings_search_results")
+            .max_height((ui.available_height() - SIDEBAR_FOOTER_HEIGHT).max(72.0))
+            .show(ui, |ui| {
+                for (index, meta) in matches.iter().enumerate() {
+                    let selected = index == self.search_selected;
+                    let resp = search_result_row(ui, pal, meta, selected);
+                    if selected && step != 0 {
+                        resp.scroll_to_me(None);
+                    }
+                    if resp.clicked() {
+                        jump = Some(*meta);
+                    }
+                }
+            });
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            jump = Some(matches[0]);
+            jump = Some(matches[self.search_selected]);
         }
         if let Some(meta) = jump {
-            self.jump_to(meta);
+            self.jump_to(meta, config);
         }
     }
 }
 
-fn meta_matches(meta: &SettingMeta, query: &str) -> bool {
-    meta.title.to_lowercase().contains(query)
-        || meta.keywords.contains(query)
-        || meta.section.label().to_lowercase().contains(query)
+/// Settings that contain every word of `query`, the closest titles first.
+fn search_settings(query: &str) -> Vec<&'static SettingMeta> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut matches: Vec<(u8, &'static SettingMeta)> = SEARCH_INDEX
+        .iter()
+        .filter_map(|meta| {
+            let title = meta.title.to_lowercase();
+            let section = meta.section.label().to_lowercase();
+            let found = words.iter().all(|word| {
+                title.contains(word) || meta.keywords.to_lowercase().contains(word) || section.contains(word)
+            });
+            let rank = if title.starts_with(query) {
+                0
+            } else if words.iter().all(|word| title.contains(word)) {
+                1
+            } else {
+                2
+            };
+            found.then_some((rank, meta))
+        })
+        .collect();
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, meta)| meta).collect()
+}
+
+/// Some rows only show while another setting is on; search then leads to that setting.
+fn visible_row(id: &'static str, config: &AppConfig) -> &'static str {
+    let (shown, parent) = match id {
+        "pastel_palette" => (config.theme == ThemeKind::Pastel, "theme"),
+        "glass_frost" | "glass_opacity" => (config.theme == ThemeKind::LiquidGlass, "theme"),
+        "custom_colors" | "custom_light" => (config.theme == ThemeKind::Custom, "theme"),
+        "top_margin" => (config.shape == HudShape::FloatingIsland, "shape"),
+        "browser_bar_length" | "browser_bar_color" | "browser_hover_seconds" => {
+            (config.browser_auto_hide, "browser_auto_hide")
+        }
+        "media_blur_pct" => (config.media_ambient_color, "media_ambient_color"),
+        _ => (true, id),
+    };
+    if shown { id } else { parent }
 }
 
 #[derive(Clone, Copy)]
@@ -1046,7 +1139,9 @@ fn setting_row(
     description: Option<&str>,
     add_control: impl FnOnce(&mut Ui),
 ) {
-    setting_row_inner(ui, pal, highlight, id, title, None, description, add_control);
+    setting_row_inner(
+        ui, pal, highlight, id, title, None, description, Sense::hover(), add_control,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1060,7 +1155,9 @@ fn setting_row_tagged(
     description: Option<&str>,
     add_control: impl FnOnce(&mut Ui),
 ) {
-    setting_row_inner(ui, pal, highlight, id, title, tag, description, add_control);
+    setting_row_inner(
+        ui, pal, highlight, id, title, tag, description, Sense::hover(), add_control,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1072,10 +1169,11 @@ fn setting_row_inner(
     title: &str,
     tag: Option<&str>,
     description: Option<&str>,
+    sense: Sense,
     add_control: impl FnOnce(&mut Ui),
-) {
+) -> Response {
     let height = if description.is_some() { 48.0 } else { 36.0 };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let (rect, row) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), sense);
     if is_highlighted(highlight, id) {
         if should_scroll_highlight(highlight, id) {
             ui.scroll_to_rect(rect, Some(Align::Center));
@@ -1088,6 +1186,8 @@ fn setting_row_inner(
             .max_rect(rect)
             .id_salt(("setting_row", id)),
         |ui| {
+            // Selectable text would swallow clicks meant for the row.
+            ui.style_mut().interaction.selectable_labels = !sense.senses_click();
             ui.allocate_ui_with_layout(
                 Vec2::new(rect.width(), height),
                 Layout::left_to_right(Align::Center),
@@ -1126,6 +1226,7 @@ fn setting_row_inner(
         },
     );
     ui.add_space(4.0);
+    row
 }
 
 fn toggle_row(
@@ -1138,10 +1239,45 @@ fn toggle_row(
     description: Option<&str>,
 ) -> bool {
     let mut changed = false;
-    setting_row(ui, pal, highlight, id, title, description, |ui| {
+    let click = Sense::click();
+    let row = setting_row_inner(ui, pal, highlight, id, title, None, description, click, |ui| {
         changed = widgets::ios_switch(ui, value, &pal.theme_palette()).changed();
     });
-    changed
+    changed | toggled_by_row(row, value)
+}
+
+/// The whole row works as the switch, not just the small control at its end.
+fn toggled_by_row(row: Response, value: &mut bool) -> bool {
+    let clicked = row.clicked();
+    if clicked {
+        *value = !*value;
+        row.ctx.request_repaint();
+    }
+    row.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
+}
+
+fn defaults() -> &'static AppConfig {
+    static DEFAULTS: std::sync::OnceLock<AppConfig> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(AppConfig::default)
+}
+
+/// A small button that appears once a value differs from its default.
+fn reset_button<T: PartialEq>(ui: &mut Ui, pal: &SettingsPalette, value: &mut T, default: T) -> bool {
+    let reset = *value != default
+        && widgets::icon_btn(
+            ui,
+            Icon::Undo,
+            20.0,
+            Color32::TRANSPARENT,
+            pal.text_secondary,
+            "Reset to default",
+        )
+        .clicked();
+    if reset {
+        *value = default;
+    }
+    reset
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1153,6 +1289,7 @@ fn slider_row(
     title: &str,
     description: Option<&str>,
     value: &mut f32,
+    default: f32,
     min: f32,
     max: f32,
     suffix: &str,
@@ -1173,6 +1310,10 @@ fn slider_row(
         }
         if *dirty && (resp.drag_stopped() || resp.lost_focus()) {
             *dirty = false;
+            commit = true;
+        }
+        if reset_button(ui, pal, value, default) {
+            changed = true;
             commit = true;
         }
     });
@@ -1340,20 +1481,26 @@ fn nav_row(ui: &mut Ui, pal: &SettingsPalette, section: SettingsSection, active:
     resp.clicked()
 }
 
-fn search_result_row(ui: &mut Ui, pal: &SettingsPalette, meta: &SettingMeta) -> bool {
+fn search_result_row(
+    ui: &mut Ui,
+    pal: &SettingsPalette,
+    meta: &SettingMeta,
+    selected: bool,
+) -> Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), pal.hover);
+    if selected || resp.hovered() {
+        let fill = if selected { pal.active_nav } else { pal.hover };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
-    ui.painter().text(
-        Pos2::new(rect.min.x + 10.0, rect.center().y - 7.0),
-        Align2::LEFT_CENTER,
-        meta.title,
-        font_medium(12.0),
-        pal.text_primary,
+    let title = egui::WidgetText::from(rich_medium(meta.title, 12.0, pal.text_primary)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width() - 20.0,
+        egui::TextStyle::Body,
     );
+    let title_pos = Pos2::new(rect.min.x + 10.0, rect.center().y - 7.0 - title.size().y * 0.5);
+    ui.painter().galley(title_pos, title, pal.text_primary);
     ui.painter().text(
         Pos2::new(rect.min.x + 10.0, rect.center().y + 7.0),
         Align2::LEFT_CENTER,
@@ -1361,7 +1508,7 @@ fn search_result_row(ui: &mut Ui, pal: &SettingsPalette, meta: &SettingMeta) -> 
         font_medium(10.0),
         pal.text_muted,
     );
-    resp.clicked()
+    resp
 }
 
 fn mini_icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
@@ -1539,8 +1686,26 @@ fn draw_status_toast(ui: &Ui, pal: &SettingsPalette, st: &SharedState, panel_rec
 
 #[cfg(test)]
 mod tests {
-    use super::SEARCH_INDEX;
+    use super::{search_settings, visible_row, AppConfig, HudShape, SEARCH_INDEX};
     use std::collections::HashSet;
+
+    #[test]
+    fn search_matches_every_word_and_puts_titles_first() {
+        let ids = |query| -> Vec<&str> { search_settings(query).iter().map(|m| m.id).collect() };
+        assert!(ids("bar browser color").contains(&"browser_bar_color"));
+        assert_eq!(ids("theme")[0], "theme");
+        assert_eq!(ids("hover delay")[0], "hover_delay_ms");
+        assert!(ids("hover zzz").is_empty());
+    }
+
+    #[test]
+    fn search_leads_to_the_setting_that_reveals_a_hidden_row() {
+        let mut config = AppConfig::default();
+        assert_eq!(visible_row("top_margin", &config), "shape");
+        config.shape = HudShape::FloatingIsland;
+        assert_eq!(visible_row("top_margin", &config), "top_margin");
+        assert_eq!(visible_row("dnd", &config), "dnd");
+    }
 
     #[test]
     fn search_index_covers_all_setting_rows_without_duplicates() {
@@ -1603,6 +1768,7 @@ mod tests {
             "tab_launcher",
             "tab_downloads",
             "tab_agents",
+            "agent_hooks",
             "tab_notifications",
             // Command Palette
             "commands",
