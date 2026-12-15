@@ -299,6 +299,8 @@ pub(super) struct Palette {
     /// The window area last made visible and clickable, in pixels.
     clip: Option<[i32; 4]>,
     clip_tries: u8,
+    #[cfg(target_os = "linux")]
+    size_tries: u8,
     filter: usize,
     #[cfg(any(windows, target_os = "linux"))]
     shortcut: Option<usize>,
@@ -365,6 +367,10 @@ impl Palette {
     pub(super) fn invalidate_clip(&mut self) {
         self.clip = None;
         self.clip_tries = 0;
+        #[cfg(target_os = "linux")]
+        {
+            self.size_tries = 0;
+        }
     }
 
     fn start(&mut self, ctx: &Context, prefs: &Preferences) {
@@ -564,6 +570,14 @@ impl Palette {
             .with_position(pos);
         let id = ViewportId::from_hash_of("skar_commands");
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            // XWayland may initially map the palette at the wrong DPI. Retry
+            // after mapping, with a limit for tiling window managers.
+            #[cfg(target_os = "linux")]
+            if self.size_tries < 4 && (ctx.screen_rect().size() - size).abs().max_elem() > 1.0 {
+                self.size_tries += 1;
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                ctx.request_repaint_after_for(Duration::from_millis(100), ViewportId::ROOT);
+            }
             let active = ctx.input(|i| i.focused);
             if ctx.input(|i| i.viewport().close_requested())
                 || (self.focused && !active && p.close_on_blur)
