@@ -423,7 +423,7 @@ impl Switcher {
                         };
                         if let Some(window) = target {
                             #[cfg(windows)]
-                            window.focus();
+                            window.focus_from_switcher();
                             // When the switcher window closes, xfwm4 refocuses the window
                             // that was active before it, overriding an earlier activation.
                             // Activate only once the switcher is gone.

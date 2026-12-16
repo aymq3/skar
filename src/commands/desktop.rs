@@ -214,6 +214,36 @@ pub struct Window {
     browser: bool,
 }
 impl Window {
+    /// A low-level hook observes Alt+Tab, but the previous app still owns
+    /// the foreground input queue. Join it only for the explicit switch.
+    pub fn focus_from_switcher(&self) {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        unsafe {
+            let foreground = GetForegroundWindow();
+            let mut pid = 0;
+            GetWindowThreadProcessId(HWND(self.handle as _), Some(&mut pid));
+            if pid != self.pid || foreground.0 as usize == self.handle {
+                return;
+            }
+            let current = GetCurrentThreadId();
+            let owner = GetWindowThreadProcessId(foreground, None);
+            let attached = owner != 0 && owner != current
+                && AttachThreadInput(current, owner, true).as_bool();
+            let activated = self.focus();
+            if attached {
+                let _ = AttachThreadInput(current, owner, false);
+            }
+            if !activated && GetForegroundWindow() == foreground {
+                // Alt may have been released before the overlay processed
+                // the gesture. Never release a physically held modifier.
+                if GetAsyncKeyState(VK_MENU.0.into()) >= 0 {
+                    send_key_chord(&[VK_MENU]);
+                    self.focus();
+                }
+            }
+        }
+    }
+
     pub fn focus(&self) -> bool {
         unsafe {
             let hwnd = HWND(self.handle as _);

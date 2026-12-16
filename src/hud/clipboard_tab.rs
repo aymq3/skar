@@ -124,7 +124,7 @@ pub fn draw_clipboard_tab(
         match job.rx.try_recv() {
             Ok(Ok(())) => {
                 ui_state.ocr_job = None;
-                st.set_status("Text copied.");
+                st.set_status(crate::i18n::ui("Text copied."));
             }
             Ok(Err(err)) => {
                 ui_state.ocr_job = None;
@@ -135,7 +135,7 @@ pub fn draw_clipboard_tab(
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 ui_state.ocr_job = None;
-                st.set_status("OCR failed.");
+                st.set_status(crate::i18n::ui("OCR failed."));
             }
         }
     }
@@ -191,13 +191,13 @@ pub fn draw_clipboard_tab(
         ui.add_space(34.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("No clips yet")
+                RichText::new(crate::i18n::ui("No clips yet"))
                     .size(12.0)
                     .strong()
                     .color(pal.text_primary),
             );
             ui.label(
-                RichText::new("Copy text, links, images, or files")
+                RichText::new(crate::i18n::ui("Copy text, links, images, or files"))
                     .size(10.5)
                     .color(pal.text_secondary),
             );

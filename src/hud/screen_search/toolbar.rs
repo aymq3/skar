@@ -152,7 +152,7 @@ pub fn draw_display_picker(
                 );
                 let fg = if open { active_icon() } else { icon_color() };
                 paint_icon(ui.painter(), Icon::Monitor, rect.center(), 15.0, fg);
-                let resp = resp.on_hover_text("Switch display");
+                let resp = resp.on_hover_text(crate::i18n::ui("Switch display"));
                 if resp.clicked() {
                     ui.memory_mut(|m| m.toggle_popup(popup_id));
                 }
@@ -319,7 +319,7 @@ fn draw_color_button(ui: &mut Ui, annotations: &mut AnnotationState) {
         7.0,
         Stroke::new(1.0_f32, swatch_outline()),
     );
-    let resp = resp.on_hover_text("Color");
+    let resp = resp.on_hover_text(crate::i18n::ui("Color"));
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -370,13 +370,13 @@ fn draw_qr_button(ui: &mut Ui, codes: &[QrAction]) -> Option<ToolbarAction> {
             for code in codes {
                 match code {
                     QrAction::OpenLink(url) => {
-                        if ui.button("Open QR link").on_hover_text(url).clicked() {
+                        if ui.button(crate::i18n::ui("Open QR link")).on_hover_text(url).clicked() {
                             chosen = Some(ToolbarAction::OpenQrLink(url.clone()));
                         }
                     }
                     QrAction::CopyWifiPassword { network, password } => {
                         if ui
-                            .button("Copy Wi-Fi password")
+                            .button(crate::i18n::ui("Copy Wi-Fi password"))
                             .on_hover_text(network)
                             .clicked()
                         {
@@ -384,7 +384,7 @@ fn draw_qr_button(ui: &mut Ui, codes: &[QrAction]) -> Option<ToolbarAction> {
                         }
                     }
                     QrAction::CopyText(text) => {
-                        if ui.button("Copy QR text").clicked() {
+                        if ui.button(crate::i18n::ui("Copy QR text")).clicked() {
                             chosen = Some(ToolbarAction::CopyQrText(text.clone()));
                         }
                     }

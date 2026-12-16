@@ -83,7 +83,7 @@ pub(super) fn draw(
             |ui| {
                 if players.is_empty() {
                     ui.label(
-                        RichText::new("None seen yet")
+                        RichText::new(crate::i18n::ui("None seen yet"))
                             .size(11.5)
                             .color(pal.text_secondary),
                     );

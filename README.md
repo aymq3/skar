@@ -60,6 +60,12 @@ Some features use different tools on each platform:
 
 On Linux, shortcuts, window switching and screen search need an **X11 (Xorg)** session. If your desktop uses Wayland and these features don't work, choose an X11 or Xorg session on your login screen.
 
+### App language
+
+In **Settings → General → System → App language**, select English, Spanish, Simplified Chinese, German, Japanese, French, Brazilian Portuguese, Arabic, Russian or Hindi. Changes apply immediately and are saved locally. **System default** follows your operating system at startup and falls back to English.
+
+Translations are bundled for offline use. Some status messages and advanced controls still use English. Arabic and Hindi labels use pre-shaped text in the current left-to-right layout.
+
 ### Custom Alt+Tab (WIP)
 
 The custom switcher is **off by default**. To try it, open **Settings → System → Alt+Tab switcher** and choose **Ring**, **Fan**, or **Flip 3D**. Select **Windows default** (**System default** on Linux) to turn it off again.

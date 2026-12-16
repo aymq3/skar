@@ -92,7 +92,7 @@ pub(super) fn draw(
         let mut changed = false;
         if add {
             if reminder_title.trim().is_empty() {
-                st.set_status("Enter a reminder title first");
+                st.set_status(crate::i18n::ui("Enter a reminder title first"));
             } else if let Some(interval_minutes) = parse_minutes(reminder_interval) {
                 st.config.reminders.push(InGameReminder {
                     id: format!("rem-{}", chrono::Local::now().timestamp_millis()),
@@ -104,7 +104,7 @@ pub(super) fn draw(
                 reminder_interval.clear();
                 changed = true;
             } else {
-                st.set_status("Enter an interval like 30m or 2h");
+                st.set_status(crate::i18n::ui("Enter an interval like 30m or 2h"));
             }
         }
 

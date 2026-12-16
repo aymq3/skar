@@ -51,7 +51,7 @@ pub fn draw_agents_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
                     pal.text_secondary,
                     pal,
                 )
-                .on_hover_text("Clear completed agents")
+                .on_hover_text(crate::i18n::ui("Clear completed agents"))
                 .clicked();
             }
             copy_hook = widgets::icon_btn(
@@ -68,18 +68,18 @@ pub fn draw_agents_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
 
     if copy_hook {
         ui.ctx().copy_text(hook_setup_snippet().to_owned());
-        st.set_status("Copied local agent hook example");
+        st.set_status(crate::i18n::ui("Copied local agent hook example"));
     }
     if total == 0 {
         ui.add_space(34.0);
         ui.vertical_centered(|ui| {
             ui.label(rich_semibold(
-                "No agents running",
+                crate::i18n::ui("No agents running"),
                 14.0,
                 pal.text_primary,
             ));
             ui.label(rich_medium(
-                "Agents appear here when you open them.",
+                crate::i18n::ui("Agents appear here when you open them."),
                 11.0,
                 pal.text_secondary,
             ));
@@ -288,7 +288,7 @@ fn draw_agent_row(
 
     let mut dismiss = false;
     response.context_menu(|ui| {
-        if ui.button("Dismiss status").clicked() {
+        if ui.button(crate::i18n::ui("Dismiss status")).clicked() {
             dismiss = true;
             ui.close_menu();
         }

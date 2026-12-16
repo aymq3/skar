@@ -126,7 +126,7 @@ pub(super) fn performance(ui: &mut Ui, st: &SharedState, pal: &ThemePalette) {
         font_medium(10.0),
         pal.text_secondary,
     );
-    response.on_hover_text("Download and upload rates · HUD frame rate");
+    response.on_hover_text(crate::i18n::ui("Download and upload rates · HUD frame rate"));
 }
 
 pub(super) fn bitrate(bps: f64) -> String {
@@ -466,7 +466,7 @@ pub(super) fn focus(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(55.0), Sense::hover());
             focus_ring(ui, rect, &st.focus, pal);
             ui.vertical(|ui| {
-                ui.label(rich_semibold("Focus timer", 14.0, pal.text_primary));
+                ui.label(rich_semibold(crate::i18n::ui("Focus timer"), 14.0, pal.text_primary));
                 let info = match st.focus.phase {
                     FocusPhase::Work => format!(
                         "{} + {} min",
@@ -637,7 +637,7 @@ pub(super) fn timer(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette) {
             13.0,
             pal.text_secondary,
         );
-        ui.label(rich_semibold("Call timer", 14.0, pal.text_primary));
+        ui.label(rich_semibold(crate::i18n::ui("Call timer"), 14.0, pal.text_primary));
     });
     ui.label(
         egui::RichText::new(st.mic_call.format_timer())

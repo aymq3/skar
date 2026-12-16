@@ -216,7 +216,7 @@ fn draw_widget_layout(
         widget_column(&mut cols[0], pal, "On dashboard", |ui| {
             if layout.is_empty() {
                 ui.label(rich_medium(
-                    "Choose a widget to add it",
+                    crate::i18n::ui("Choose a widget to add it"),
                     11.5,
                     pal.text_secondary,
                 ));
@@ -245,7 +245,7 @@ fn draw_widget_layout(
                                         }
                                         drag_stopped |= handle.drag_stopped();
                                         if mini_icon_button(ui, Icon::Close, 18.0, pal.text_secondary)
-                                            .on_hover_text("Remove")
+                                            .on_hover_text(crate::i18n::ui("Remove"))
                                             .clicked()
                                         {
                                             change = Some(WidgetLayoutChange::Remove(index));
@@ -262,7 +262,7 @@ fn draw_widget_layout(
         });
         widget_column(&mut cols[1], pal, "Available", |ui| {
             if layout.len() == WidgetKind::ALL.len() {
-                ui.label(rich_medium("All widgets added", 11.5, pal.text_secondary));
+                ui.label(rich_medium(crate::i18n::ui("All widgets added"), 11.5, pal.text_secondary));
             }
             for kind in WidgetKind::ALL
                 .into_iter()
@@ -334,7 +334,7 @@ fn drag_handle(ui: &mut Ui, pal: &SettingsPalette, dragging: bool) -> Response {
         pal.text_secondary
     };
     paint_icon(ui.painter(), Icon::Grip, rect.center(), 11.0, color);
-    let response = response.on_hover_text("Drag to reorder");
+    let response = response.on_hover_text(crate::i18n::ui("Drag to reorder"));
     if dragging {
         response.on_hover_cursor(egui::CursorIcon::Grabbing)
     } else {
@@ -426,13 +426,13 @@ fn draw_ping_target(
     g.note(ui, |ui| {
         if draft.trim().parse::<IpAddr>().is_err() {
             ui.label(rich_medium(
-                "Enter a valid IPv4 or IPv6 address.",
+                crate::i18n::ui("Enter a valid IPv4 or IPv6 address."),
                 11.5,
                 pal.danger,
             ));
         } else {
             ui.label(rich_medium(
-                "One probe about every 2 seconds while the Ping card is visible.",
+                crate::i18n::ui("One probe about every 2 seconds while the Ping card is visible."),
                 11.5,
                 pal.text_secondary,
             ));
@@ -536,7 +536,7 @@ fn draw_world_clocks(
 
     if widgets_ui.world_lookup.is_some() {
         g.note(ui, |ui| {
-            ui.label(rich_medium("Looking up…", 11.5, pal.text_secondary));
+            ui.label(rich_medium(crate::i18n::ui("Looking up…"), 11.5, pal.text_secondary));
         });
     } else if let Some(error) = &widgets_ui.world_error {
         g.note(ui, |ui| {

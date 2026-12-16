@@ -31,7 +31,7 @@ use crate::platform::{self, MonitorGeometry, MonitorInfo, PlaybackStatus};
 use crate::state::{AppStateHandle, HudTab};
 use crate::theme::ThemePalette;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2, ViewportCommand};
-use rust_i18n::t;
+use crate::i18n::t;
 use std::time::{Duration, Instant};
 
 pub const WINDOW_TITLE: &str = "Skar";

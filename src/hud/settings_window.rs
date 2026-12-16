@@ -8,7 +8,7 @@ use egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand,
     ViewportId,
 };
-use rust_i18n::t;
+use crate::i18n::t;
 use std::time::Instant;
 
 mod agent_hooks;
@@ -80,21 +80,25 @@ pub(super) enum SettingsSection {
 
 impl SettingsSection {
     fn label(self) -> std::borrow::Cow<'static, str> {
+        crate::i18n::paint_translation(self.search_label())
+    }
+
+    fn search_label(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Look => t!("settings.look"),
-            Self::Position => t!("settings.position"),
-            Self::Tabs => t!("settings.tabs"),
-            Self::Bar => t!("settings.bar"),
-            Self::Opening => t!("settings.opening"),
-            Self::System => t!("settings.system"),
-            Self::Media => t!("settings.media"),
-            Self::Controls => t!("settings.controls"),
-            Self::Capture => t!("settings.capture"),
-            Self::Files => t!("settings.files"),
-            Self::Widgets => t!("settings.widgets"),
-            Self::Commands => t!("settings.commands"),
-            Self::Agents => t!("settings.agents"),
-            Self::Notifications => t!("settings.notifications"),
+            Self::Look => rust_i18n::t!("settings.look"),
+            Self::Position => rust_i18n::t!("settings.position"),
+            Self::Tabs => rust_i18n::t!("settings.tabs"),
+            Self::Bar => rust_i18n::t!("settings.bar"),
+            Self::Opening => rust_i18n::t!("settings.opening"),
+            Self::System => rust_i18n::t!("settings.system"),
+            Self::Media => rust_i18n::t!("settings.media"),
+            Self::Controls => rust_i18n::t!("settings.controls"),
+            Self::Capture => rust_i18n::t!("settings.capture"),
+            Self::Files => rust_i18n::t!("settings.files"),
+            Self::Widgets => rust_i18n::t!("settings.widgets"),
+            Self::Commands => rust_i18n::t!("settings.commands"),
+            Self::Agents => rust_i18n::t!("settings.agents"),
+            Self::Notifications => rust_i18n::t!("settings.notifications"),
         }
     }
 
@@ -495,7 +499,7 @@ impl SettingsWindowState {
             SettingsSection::Tabs => {
                 layout::page_header(ui, pal, "Tabs");
                 layout::record_id("hud_tabs");
-                ui.label("Choose which tabs appear in the expanded notch. Select a tab to show or hide it.");
+                ui.label(crate::i18n::ui("Choose which tabs appear in the expanded notch. Select a tab to show or hide it."));
                 ui.add_space(12.0);
                 setup::tabs(ui, st, pal);
             }
@@ -599,7 +603,7 @@ impl SettingsWindowState {
         ui.add_space(10.0);
         if matches.is_empty() {
             ui.label(
-                RichText::new("No settings found")
+                RichText::new(crate::i18n::ui("No settings found"))
                     .size(12.0)
                     .color(pal.text_muted),
             );
@@ -725,7 +729,7 @@ fn draw_search_bar(ui: &mut Ui, ctx: &egui::Context, pal: &SettingsPalette, quer
                         egui::TextEdit::singleline(query)
                             .id(id)
                             .hint_text(
-                                RichText::new("Search settings")
+                                RichText::new(crate::i18n::ui("Search settings"))
                                     .size(12.0)
                                     .color(pal.text_muted),
                             )
@@ -736,7 +740,7 @@ fn draw_search_bar(ui: &mut Ui, ctx: &egui::Context, pal: &SettingsPalette, quer
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if query.is_empty() {
                             ui.label(
-                                RichText::new("Ctrl+F")
+                                RichText::new(crate::i18n::ui("Ctrl+F"))
                                     .size(9.5)
                                     .monospace()
                                     .color(pal.text_muted),
@@ -847,13 +851,14 @@ fn nav_row(
         13.0,
         fg,
     );
-    ui.painter().text(
-        Pos2::new(rect.min.x + 29.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        section.label(),
-        font_medium(12.5),
-        fg,
-    );
+    let label = section.label();
+    let galley = egui::WidgetText::from(egui::RichText::new(label.as_ref()).font(font_medium(12.5)))
+        .into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.width() - 35.0, egui::TextStyle::Body);
+    if galley.elided {
+        resp.clone().on_hover_text(label.as_ref());
+    }
+    let pos = Pos2::new(rect.min.x + 29.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(pos, galley, fg);
     (rect, resp.clicked())
 }
 
@@ -869,7 +874,7 @@ fn search_result_row(
         let fill = if selected { pal.active_nav } else { pal.hover };
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
-    let title = egui::WidgetText::from(rich_medium(meta.title, 12.0, pal.text_primary)).into_galley(
+    let title = egui::WidgetText::from(rich_medium(crate::i18n::ui(meta.title), 12.0, pal.text_primary)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         rect.width() - 20.0,
@@ -880,7 +885,7 @@ fn search_result_row(
     ui.painter().text(
         Pos2::new(rect.min.x + 10.0, rect.center().y + 7.0),
         Align2::LEFT_CENTER,
-        format!("in {}", meta.section.label()),
+        meta.section.label(),
         font_medium(10.0),
         pal.text_muted,
     );
@@ -901,7 +906,7 @@ fn chrome_button(
             .rect_filled(rect, CornerRadius::same(6), pal.hover);
     }
     paint_icon(ui.painter(), icon, rect.center(), 13.0, color);
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(crate::i18n::ui(tooltip))
 }
 
 fn draw_central_top_strip(
@@ -975,7 +980,7 @@ fn draw_sidebar_footer(
             13.0,
             pal.danger,
         );
-        if quit_resp.on_hover_text("Quit Skar").clicked() {
+        if quit_resp.on_hover_text(crate::i18n::ui("Quit Skar")).clicked() {
             st.quit_requested = true;
             *keep_open = false;
         }
@@ -1016,6 +1021,38 @@ mod tests {
     use crate::config::{HudShape, MediaText, ThemeKind};
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    #[ignore = "changes the process-wide locale; run on its own"]
+    fn switch_all_languages_and_draw_settings() {
+        let ctx = egui::Context::default();
+        crate::install_modern_fonts(&ctx);
+        let handle = Arc::new(Mutex::new(SharedState::new(AppConfig::default())));
+        let mut win = SettingsWindowState::default();
+        let pal = SettingsPalette::from_light(false);
+        for &(code, _) in &crate::i18n::LANGUAGES[1..] {
+            crate::i18n::init(code);
+            let title = crate::i18n::translated("App language");
+            assert_eq!(title == "App language", code == "en");
+            assert_eq!(search_settings(&title.to_lowercase())[0].id, "language");
+            assert_eq!(SettingsSection::Media.label(), crate::i18n::ui("Media"));
+            for &section in GENERAL_SECTIONS.iter().chain(FEATURE_SECTIONS) {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(860.0, 640.0))),
+                    ..Default::default()
+                };
+                let output = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut st = handle.lock().unwrap();
+                        st.config.language = code.to_owned();
+                        win.draw_section(ui, section, &mut st, &handle, &pal, None);
+                    });
+                });
+                assert!(!ctx.tessellate(output.shapes, output.pixels_per_point).is_empty());
+            }
+        }
+        crate::i18n::init("en");
+    }
 
     #[test]
     fn every_search_index_id_is_drawn_on_its_page_in_light_and_dark() {

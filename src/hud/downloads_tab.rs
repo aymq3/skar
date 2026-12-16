@@ -69,13 +69,13 @@ pub fn draw_downloads_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePalette)
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("No active downloads")
+                RichText::new(crate::i18n::ui("No active downloads"))
                     .size(12.5)
                     .strong()
                     .color(pal.text_primary),
             );
             ui.label(
-                RichText::new("Ongoing browser downloads appear here")
+                RichText::new(crate::i18n::ui("Ongoing browser downloads appear here"))
                     .size(10.5)
                     .color(pal.text_secondary),
             );

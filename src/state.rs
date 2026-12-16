@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::platform::{BatteryInfo, GpuTelemetry, MediaInfo, NotificationEntry, PlaybackStatus};
-use rust_i18n::t;
+use crate::i18n::t;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;

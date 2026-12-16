@@ -86,10 +86,10 @@ fn temperature(celsius: f32, fahrenheit: bool) -> String {
 }
 
 pub(super) fn batteries(ui: &mut Ui, pal: &ThemePalette, battery: BatteryInfo) {
-    ui.label(rich_medium("System battery", 12.0, pal.text_secondary));
+    ui.label(rich_medium(crate::i18n::ui("System battery"), 12.0, pal.text_secondary));
     let Some(percent) = battery.percent.map(|percent| percent.min(100)) else {
         ui.add_space(8.0);
-        ui.label(rich_medium("No battery detected", 14.0, pal.text_primary));
+        ui.label(rich_medium(crate::i18n::ui("No battery detected"), 14.0, pal.text_primary));
         return;
     };
 
@@ -255,7 +255,7 @@ pub(super) fn photos(
     } else if photos.pending.is_some() || config.photo_path.is_empty() {
         ui.add_space(8.0);
         if photos.pending.is_some() {
-            ui.label(rich_medium("Waiting for photo…", 12.0, pal.text_secondary));
+            ui.label(rich_medium(crate::i18n::ui("Waiting for photo…"), 12.0, pal.text_secondary));
         } else if widgets::pill_button(ui, "Choose photo", pal.accent_soft, pal.text_primary, pal)
             .clicked()
         {

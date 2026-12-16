@@ -296,7 +296,7 @@ impl MonthView {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if events.is_empty() {
-                            ui.label(rich_medium("No events", 11.0, pal.text_secondary));
+                            ui.label(rich_medium(crate::i18n::ui("No events"), 11.0, pal.text_secondary));
                             return;
                         }
                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -345,7 +345,7 @@ pub(super) fn card(
     let upcoming = calendar.upcoming(now, 3);
     if upcoming.is_empty() {
         ui.add_space(4.0);
-        ui.label(rich_medium("Nothing coming up", 11.0, pal.text_secondary));
+        ui.label(rich_medium(crate::i18n::ui("Nothing coming up"), 11.0, pal.text_secondary));
         return;
     }
 

@@ -21,8 +21,8 @@ fn main() -> eframe::Result<()> {
     if services::agents::hooks::run_from_args() {
         return Ok(());
     }
-    i18n::init();
     let config = AppConfig::load();
+    i18n::init(&config.language);
     if std::env::args().nth(1).as_deref() == Some("dmenu") {
         return commands::menu::run(config);
     }
@@ -149,5 +149,17 @@ pub(crate) fn install_modern_fonts(ctx: &egui::Context) {
         .or_default()
         .insert(0, "jetbrains_mono".to_owned());
 
+    // Include the menu's native names even when English is active.
+    for (name, data) in [
+        ("cjk", include_bytes!("../assets/fonts/SkarCJK.ttf").as_slice()),
+        ("complex", include_bytes!("../assets/fonts/SkarComplex.ttf").as_slice()),
+    ] {
+        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(data)));
+        for (family, names) in &mut fonts.families {
+            if !matches!(family, egui::FontFamily::Name(n) if **n == *"lucide" || **n == *"emoji") {
+                names.push(name.to_owned());
+            }
+        }
+    }
     ctx.set_fonts(fonts);
 }

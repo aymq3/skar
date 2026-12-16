@@ -144,7 +144,7 @@ pub fn draw_recording_tab(
     if st.recording.files.is_empty() {
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
-            ui.label(rich_medium("No recordings yet", 12.0, pal.text_secondary));
+            ui.label(rich_medium(crate::i18n::ui("No recordings yet"), 12.0, pal.text_secondary));
         });
         return;
     }

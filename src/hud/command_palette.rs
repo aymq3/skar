@@ -67,6 +67,20 @@ impl Row {
             fallback: false,
         }
     }
+    // Preserve the stable English pin key and never translate user content.
+    fn localized_title(&self) -> &str {
+        match self.action {
+            Action::Browse(_) | Action::Settings | Action::Volume(_) | Action::Mic
+            | Action::Media(_) | Action::System(_) | Action::CaptureScreen
+            | Action::ToggleWifi | Action::ToggleBluetooth | Action::KeepAwake
+            | Action::ScreenOff => crate::i18n::translated(&self.title),
+            #[cfg(any(windows, target_os = "linux"))]
+            Action::Desktop(_) | Action::Voice | Action::Mute | Action::EmojiPanel => {
+                crate::i18n::translated(&self.title)
+            }
+            _ => &self.title,
+        }
+    }
     fn icon(&self) -> Icon {
         match &self.action {
             Action::Path(path) if self.source == Files => match commands::file_type(path) {
@@ -230,7 +244,7 @@ fn primary_button(ui: &mut Ui, label: &str, t: &ThemePalette) -> bool {
     ui.painter().galley(at, text, t.text_primary);
     let key = rect.right_center() - vec2(15., 0.);
     paint_icon(ui.painter(), Icon::Enter, key, 12., t.text_on_selection());
-    response.on_hover_text("Enter").clicked()
+    response.on_hover_text(crate::i18n::ui("Enter")).clicked()
 }
 
 fn back_pill(ui: &mut Ui, label: &str, t: &ThemePalette) -> Response {
@@ -664,8 +678,13 @@ impl Palette {
                 .as_ref()
                 .and_then(|k| p.keywords.get(k))
                 .and_then(|words| commands::score(words, &lower, p.fuzzy));
+            let localized = row.localized_title();
+            let translated_score = (localized != name)
+                .then(|| commands::score(localized, &lower, p.fuzzy))
+                .flatten();
             if let Some(cost) = commands::score(name, &lower, p.fuzzy)
                 .into_iter()
+                .chain(translated_score)
                 .chain(alias)
                 .min()
             {
@@ -1066,8 +1085,8 @@ impl Palette {
                 ui.horizontal(|ui| {
                     ui.set_height(28.);
                     if let Some(source) = self.source {
-                        back = back_pill(ui, source.label(), t)
-                            .on_hover_text("Back  ·  Esc")
+                        back = back_pill(ui, crate::i18n::ui(source.label()), t)
+                            .on_hover_text(crate::i18n::ui("Back  ·  Esc"))
                             .clicked();
                     } else {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.), Sense::hover());
@@ -1105,7 +1124,7 @@ impl Palette {
                             .lock_focus(filters)
                             .margin(Margin::ZERO)
                             .font(FontId::proportional(16.))
-                            .hint_text(RichText::new(prompt).color(t.text_secondary))
+                            .hint_text(RichText::new(crate::i18n::ui(prompt)).color(t.text_secondary))
                             .text_color(t.text_primary)
                             .vertical_align(Align::Center)
                             .desired_width(width),
@@ -1172,7 +1191,7 @@ impl Palette {
             ui.horizontal(|ui| {
                 ui.set_height(22.);
                 ui.add_space(8.);
-                ui.label(rich_medium("Try instead", 11.5, t.text_secondary));
+                ui.label(rich_medium(crate::i18n::ui("Try instead"), 11.5, t.text_secondary));
             });
         }
         let room = (ui.available_height() - FOOTER).max(step);
@@ -1302,7 +1321,7 @@ impl Palette {
         let current = self.selected;
         self.footer(ui, t, &status, n > 1, |ui| {
             let Some(row) = selected else { return };
-            if primary_button(ui, row.verb(), t) {
+            if primary_button(ui, crate::i18n::ui(row.verb()), t) {
                 run = Some(current);
             }
             let app = row.source == Apps;
@@ -1429,7 +1448,7 @@ impl Palette {
         // Not focusable: the arrow keys move through rows, Tab through buttons.
         let (mut r, response) = ui.allocate_exact_size(size, Sense::CLICK);
         r.max.x -= SCROLL_BAR;
-        let mut title = row.title.lines().next().unwrap_or("").to_owned();
+        let mut title = crate::i18n::display(row.localized_title()).lines().next().unwrap_or("").to_owned();
         if row.source == Emoji {
             // The list is all lower case.
             if let Some(first) = title.chars().next() {
@@ -1486,7 +1505,7 @@ impl Palette {
             if !label.is_empty() {
                 let at = pos2(right, c.y);
                 right = painter
-                    .text(at, Align2::RIGHT_CENTER, label, font_medium(11.), quiet)
+                    .text(at, Align2::RIGHT_CENTER, crate::i18n::ui(label), font_medium(11.), quiet)
                     .min
                     .x;
             }
@@ -1515,6 +1534,11 @@ impl Palette {
         };
         let name = line(&title, font_semibold(13.), t.text_primary);
         let sub = detail.lines().next().unwrap_or("");
+        let sub = if matches!(row.action, Action::Browse(_)) {
+            crate::i18n::ui(sub)
+        } else {
+            sub
+        };
         if p.dense || sub.is_empty() || step < 45. {
             painter.galley(pos2(left, c.y - name.size().y * 0.5), name, t.text_primary);
         } else {
@@ -1723,7 +1747,7 @@ impl Palette {
             save |= primary_button(ui, "Save", t);
             ui.add_space(2.);
             cancel |= widgets::pill_button(ui, "Cancel", Color32::TRANSPARENT, t.text_secondary, t)
-                .on_hover_text("Esc")
+                .on_hover_text(crate::i18n::ui("Esc"))
                 .clicked();
         });
         if save {

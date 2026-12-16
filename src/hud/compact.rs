@@ -5,7 +5,7 @@ use crate::state::{AppStateHandle, OsdKind, SharedState};
 use crate::theme::{rich_medium, rich_semibold, ThemePalette};
 use chrono::Local;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Ui, Vec2};
-use rust_i18n::t;
+use crate::i18n::t;
 use std::time::{Duration, Instant};
 
 /// Returns `true` if an interactive button (Toast Snooze / Dismiss, or Recording Stop) was
@@ -184,7 +184,7 @@ pub fn draw_compact_bar(
         if snooze_5m {
             st.snoozed_reminders
                 .push((Instant::now() + Duration::from_secs(5 * 60), toast.title));
-            st.set_status("Snoozed 5 min");
+            st.set_status(crate::i18n::ui("Snoozed 5 min"));
         }
         if dismiss {
             st.active_toast = None;

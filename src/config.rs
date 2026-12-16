@@ -526,6 +526,8 @@ pub enum SwitchStyle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Empty follows the operating system.
+    pub language: String,
     #[cfg(any(windows, target_os = "linux"))]
     pub alt_tab: SwitchStyle,
     pub commands: crate::commands::Preferences,
@@ -644,6 +646,7 @@ impl Default for AppConfig {
             system_osd_changes: Vec::new(),
             #[cfg(any(windows, target_os = "linux"))]
             alt_tab: SwitchStyle::Windows,
+            language: String::new(),
             interface_sounds: false,
             controller_haptics: false,
             pin_open: false,

@@ -8,7 +8,7 @@ use crate::services::{dependencies, report};
 use crate::state::SharedState;
 use crate::theme::rich_medium;
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, Vec2};
-use rust_i18n::t;
+use crate::i18n::t;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};

@@ -5,7 +5,7 @@ use crate::hud::widgets;
 use crate::platform;
 use crate::state::SharedState;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, Sense, Stroke, Ui, Vec2};
-use rust_i18n::t;
+use crate::i18n::t;
 use std::time::Instant;
 
 #[cfg(target_os = "windows")]
@@ -23,6 +23,26 @@ pub(super) fn draw(
     highlight: Option<(&'static str, Instant)>,
 ) -> bool {
     page_header(ui, pal, "System");
+
+    group(ui, pal, highlight, None, |g, ui| {
+        let language = &mut st.config.language;
+        let before = language.clone();
+        g.row(ui, "language", "App language", None, |ui| {
+            egui::ComboBox::from_id_salt("app_language")
+                .selected_text(crate::i18n::language_name(language))
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for &(code, _) in crate::i18n::LANGUAGES {
+                        ui.selectable_value(language, code.to_owned(), crate::i18n::language_name(code));
+                    }
+                });
+        });
+        if *language != before {
+            crate::i18n::init(language);
+            st.config.save();
+            ui.ctx().request_repaint();
+        }
+    });
 
     if platform::is_wayland_session() && !*wayland_banner_dismissed {
         draw_wayland_banner(ui, pal, wayland_banner_dismissed);
@@ -119,11 +139,11 @@ pub(super) fn draw(
                     Flip3D => "Flip 3D",
                 };
                 egui::ComboBox::from_id_salt("alt_tab_style")
-                    .selected_text(label(*style))
+                    .selected_text(crate::i18n::ui(label(*style)))
                     .width(140.0)
                     .show_ui(ui, |ui| {
                         for s in [Windows, Ring, Fan, Flip3D] {
-                            ui.selectable_value(style, s, label(s));
+                            ui.selectable_value(style, s, crate::i18n::ui(label(s)));
                         }
                     });
             },
@@ -210,7 +230,7 @@ fn draw_wayland_banner(ui: &mut Ui, pal: &SettingsPalette, dismissed: &mut bool)
 
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if mini_icon_button(ui, Icon::Close, 16.0, pal.text_secondary)
-                        .on_hover_text("Dismiss")
+                        .on_hover_text(crate::i18n::ui("Dismiss"))
                         .clicked()
                     {
                         *dismissed = true;

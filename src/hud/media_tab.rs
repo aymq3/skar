@@ -105,9 +105,9 @@ fn draw_player_column(
                             .truncate(),
                         );
                     } else {
-                        ui.label(rich_semibold("Nothing playing", 13.5, pal.text_primary));
+                        ui.label(rich_semibold(crate::i18n::ui("Nothing playing"), 13.5, pal.text_primary));
                         ui.label(
-                            RichText::new("Spotify · Browser · VLC")
+                            RichText::new(crate::i18n::ui("Spotify · Browser · VLC"))
                                 .size(11.0)
                                 .color(pal.text_secondary),
                         );
@@ -366,7 +366,7 @@ fn draw_lyrics_column(
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Syncing lyrics...")
+                        RichText::new(crate::i18n::ui("Syncing lyrics..."))
                             .size(11.0)
                             .color(pal.text_secondary),
                     );
@@ -503,7 +503,7 @@ fn draw_lyrics_column(
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Synced lyrics appear here")
+                        RichText::new(crate::i18n::ui("Synced lyrics appear here"))
                             .size(11.0)
                             .color(pal.text_secondary.gamma_multiply(0.75)),
                     );

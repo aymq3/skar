@@ -206,6 +206,12 @@ pub(super) static SEARCH_INDEX: &[SettingMeta] = &[
     },
     // System ("System")
     SettingMeta {
+        id: "language",
+        title: "App language",
+        section: SettingsSection::System,
+        keywords: "language locale español 中文 deutsch 日本語 français português العربية русский हिन्दी english",
+    },
+    SettingMeta {
         id: "autostart",
         title: "Launch on login",
         section: SettingsSection::System,
@@ -570,10 +576,11 @@ pub(super) fn search_settings(query: &str) -> Vec<&'static SettingMeta> {
     let mut matches: Vec<(u8, &'static SettingMeta)> = SEARCH_INDEX
         .iter()
         .filter_map(|meta| {
-            let title = meta.title.to_lowercase();
-            let section = meta.section.label().to_lowercase();
+            let title = crate::i18n::translated(meta.title).to_lowercase();
+            let section = meta.section.search_label().to_lowercase();
             let found = words.iter().all(|word| {
                 title.contains(word)
+                    || meta.title.to_lowercase().contains(word)
                     || meta.keywords.to_lowercase().contains(word)
                     || section.contains(word)
             });
@@ -690,6 +697,7 @@ mod tests {
             "browser_bar_color",
             "browser_hover_seconds",
             // System
+            "language",
             "autostart",
             "shortcut_install",
             "report_problem",

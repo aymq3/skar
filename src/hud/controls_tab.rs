@@ -88,7 +88,7 @@ pub fn draw_controls_tab(
                 13.5,
                 pal.text_primary,
             );
-            icon_resp.on_hover_text("Brightness");
+            icon_resp.on_hover_text(crate::i18n::ui("Brightness"));
 
             let tip = format!("Brightness: {}%", bright);
             let resp = slim_slider(
@@ -335,7 +335,7 @@ fn slim_slider(
     );
     p.circle_filled(thumb_c, thumb_r, Color32::WHITE);
 
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(crate::i18n::ui(tooltip))
 }
 
 fn icon_glyph_button(
@@ -352,7 +352,7 @@ fn icon_glyph_button(
             .rect_filled(rect, CornerRadius::same(6), pal.surface_hover);
     }
     paint_icon(ui.painter(), icon, rect.center(), size * 0.62, color);
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(crate::i18n::ui(tooltip))
 }
 
 fn icon_tile(
@@ -391,7 +391,7 @@ fn icon_tile(
         );
     }
     paint_icon(ui.painter(), icon, rect.center(), 15.0, fg);
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(crate::i18n::ui(tooltip))
 }
 
 #[cfg(test)]

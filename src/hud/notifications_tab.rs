@@ -100,13 +100,13 @@ pub fn draw_notifications_tab(ui: &mut Ui, st: &mut SharedState, pal: &ThemePale
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("All caught up")
+                RichText::new(crate::i18n::ui("All caught up"))
                     .size(12.5)
                     .strong()
                     .color(pal.text_primary),
             );
             ui.label(
-                RichText::new("OS notifications & reminders appear here")
+                RichText::new(crate::i18n::ui("OS notifications & reminders appear here"))
                     .size(10.5)
                     .color(pal.text_secondary),
             );

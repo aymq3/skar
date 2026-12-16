@@ -83,7 +83,7 @@ pub fn ios_toggle(ui: &mut Ui, value: &mut bool, label: &str, pal: &ThemePalette
         if !label.is_empty() {
             let lbl_resp = ui.add(
                 egui::Label::new(
-                    RichText::new(label)
+                    RichText::new(crate::i18n::ui(label))
                         .size(11.5)
                         .color(pal.text_primary),
                 )
@@ -111,12 +111,12 @@ pub fn settings_toggle_row(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                RichText::new(label)
+                RichText::new(crate::i18n::ui(label))
                     .font(font_medium(12.5))
                     .color(pal.text_primary),
             );
             if let Some(sub) = subtitle {
-                ui.label(RichText::new(sub).size(11.0).color(pal.text_secondary));
+                ui.label(RichText::new(crate::i18n::ui(sub)).size(11.0).color(pal.text_secondary));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -157,7 +157,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
     for (_, lbl) in items {
         let g = ui
             .painter()
-            .layout_no_wrap((*lbl).to_string(), font.clone(), pal.text_primary);
+            .layout_no_wrap(crate::i18n::ui(lbl).to_string(), font.clone(), pal.text_primary);
         max_item_w = max_item_w.max(g.size().x + 18.0);
     }
     let total_w = (max_item_w * count as f32 + 4.0).min(ui.available_width());
@@ -213,7 +213,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
         ui.painter().text(
             seg_rect.center(),
             Align2::CENTER_CENTER,
-            *lbl,
+            crate::i18n::ui(lbl),
             font.clone(),
             text_col,
         );
@@ -325,7 +325,7 @@ pub fn icon_tab(
         p.circle_filled(Pos2::new(rect.max.x - 4.5, rect.min.y + 4.5), 3.0, color);
     }
 
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(crate::i18n::ui(tooltip))
 }
 
 /// File size for lists, such as `1.2 MB`.
@@ -384,7 +384,7 @@ pub fn icon_btn(
     if tooltip.is_empty() {
         resp
     } else {
-        resp.on_hover_text(tooltip)
+        resp.on_hover_text(crate::i18n::ui(tooltip))
     }
 }
 
@@ -396,6 +396,7 @@ pub fn pill_button(
     text_color: Color32,
     _pal: &ThemePalette,
 ) -> Response {
+    let label = crate::i18n::ui(label);
     let font = font_medium(11.0);
     let galley = ui
         .painter()
@@ -464,7 +465,7 @@ pub fn sleek_input(
         egui::TextEdit::singleline(text)
             .id(id)
             .hint_text(
-                RichText::new(hint)
+                RichText::new(crate::i18n::ui(hint))
                     .size(11.0)
                     .color(pal.text_secondary.gamma_multiply(0.75)),
             )

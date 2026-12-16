@@ -55,7 +55,7 @@ pub(super) fn draw(
                             Stroke::new(1.8_f32, pal.text_primary),
                         );
                     }
-                    if resp.on_hover_text(option.label()).clicked() {
+                    if resp.on_hover_text(crate::i18n::ui(option.label())).clicked() {
                         picked = Some(option);
                     }
                 }
@@ -119,7 +119,7 @@ pub(super) fn draw(
                         .id_salt("custom_colors_block"),
                     |ui| {
                         ui.label(
-                            RichText::new("Custom colors")
+                            RichText::new(crate::i18n::ui("Custom colors"))
                                 .size(12.0)
                                 .color(pal.text_secondary),
                         );
@@ -297,7 +297,7 @@ fn draw_theme_card(
     painter.text(
         Pos2::new(rect.center().x, rect.min.y + 57.0),
         Align2::CENTER_CENTER,
-        theme.label(),
+        crate::i18n::ui(theme.label()),
         font_medium(11.5),
         pal.text_primary,
     );
@@ -327,7 +327,7 @@ fn custom_swatch(ui: &mut Ui, pal: &SettingsPalette, label: &str, color: &mut [u
     let mut changed = false;
     ui.vertical(|ui| {
         changed = ui.color_edit_button_srgb(color).changed();
-        ui.label(RichText::new(label).size(10.0).color(pal.text_muted));
+        ui.label(RichText::new(crate::i18n::ui(label)).size(10.0).color(pal.text_muted));
     });
     changed
 }

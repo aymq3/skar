@@ -858,7 +858,7 @@ impl ksni::Tray for NotchTray {
         use ksni::menu::*;
         vec![
             StandardItem {
-                label: "Toggle HUD".into(),
+                label: crate::i18n::translated("Toggle HUD").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayToggleHud);
                 }),
@@ -866,7 +866,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Switch Notch / Floating Island".into(),
+                label: crate::i18n::translated("Switch Notch / Floating Island").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayToggleShape);
                 }),
@@ -874,7 +874,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Cycle Theme".into(),
+                label: crate::i18n::translated("Cycle Theme").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayCycleTheme);
                 }),
@@ -882,7 +882,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Toggle Mic Mute".into(),
+                label: crate::i18n::translated("Toggle Mic Mute").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayToggleMicMute);
                 }),
@@ -890,7 +890,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Capture screen".into(),
+                label: crate::i18n::translated("Capture screen").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayCaptureScreen);
                 }),
@@ -898,7 +898,7 @@ impl ksni::Tray for NotchTray {
             }
             .into(),
             StandardItem {
-                label: "Settings...".into(),
+                label: crate::i18n::translated("Settings...").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayOpenSettings);
                 }),
@@ -907,7 +907,7 @@ impl ksni::Tray for NotchTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit Skar".into(),
+                label: crate::i18n::translated("Quit Skar").into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(PlatformEvent::TrayQuit);
                 }),

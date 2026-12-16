@@ -58,7 +58,7 @@ impl DashboardUi {
             return ui
                 .vertical_centered(|ui| {
                     ui.label(rich_semibold(
-                        "Your dashboard is empty",
+                        crate::i18n::ui("Your dashboard is empty"),
                         15.0,
                         pal.text_primary,
                     ));

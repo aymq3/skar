@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub(super) fn clock(ui: &mut Ui, pal: &ThemePalette, us_date_format: bool) {
     let now = Local::now();
-    ui.label(rich_medium("Local clock", 11.0, pal.text_secondary));
+    ui.label(rich_medium(crate::i18n::ui("Local clock"), 11.0, pal.text_secondary));
     ui.label(rich_semibold(
         now.format("%H:%M:%S").to_string(),
         30.0,
@@ -32,10 +32,10 @@ pub(super) struct Calculator {
 }
 
 pub(super) fn calculator(ui: &mut Ui, pal: &ThemePalette, calculator: &mut Calculator) {
-    ui.label(rich_medium("Calculator", 11.0, pal.text_secondary));
+    ui.label(rich_medium(crate::i18n::ui("Calculator"), 11.0, pal.text_secondary));
     ui.add(
         TextEdit::singleline(&mut calculator.expression)
-            .hint_text("Enter an expression")
+            .hint_text(crate::i18n::ui("Enter an expression"))
             .font(font_medium(12.0))
             .char_limit(120)
             .desired_width(ui.available_width()),
@@ -207,7 +207,7 @@ pub(super) fn todo(ui: &mut Ui, pal: &ThemePalette, config: &mut WidgetConfig) -
     let mut changed = false;
     let pending = config.todo.iter().filter(|task| !task.done).count();
     ui.horizontal(|ui| {
-        ui.label(rich_medium("To-do", 11.0, pal.text_secondary));
+        ui.label(rich_medium(crate::i18n::ui("To-do"), 11.0, pal.text_secondary));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(rich_medium(
                 format!("{pending} open"),
@@ -222,7 +222,7 @@ pub(super) fn todo(ui: &mut Ui, pal: &ThemePalette, config: &mut WidgetConfig) -
     ui.horizontal(|ui| {
         let input = ui.add(
             TextEdit::singleline(&mut draft)
-                .hint_text("Add a task")
+                .hint_text(crate::i18n::ui("Add a task"))
                 .font(font_medium(11.0))
                 .char_limit(240)
                 .desired_width((ui.available_width() - 37.0).max(40.0)),

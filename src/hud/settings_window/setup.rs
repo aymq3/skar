@@ -12,7 +12,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use rust_i18n::t;
+use crate::i18n::t;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Step {

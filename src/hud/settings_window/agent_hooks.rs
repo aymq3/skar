@@ -54,7 +54,7 @@ impl AgentHooksUi {
             group(ui, pal, highlight, Some("Agent connections"), |g, ui| {
                 g.custom(ui, |ui| {
                     ui.label(
-                        RichText::new("Supported tools appear here once you've used them.")
+                        RichText::new(crate::i18n::ui("Supported tools appear here once you've used them."))
                             .size(12.0)
                             .color(pal.text_secondary),
                     );

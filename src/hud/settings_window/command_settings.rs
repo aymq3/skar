@@ -123,7 +123,7 @@ impl Editor {
                     );
                     if !prefs.pinned.is_empty() {
                         g.note(ui, |ui| {
-                            if ui.button("Clear palette pins").clicked() {
+                            if ui.button(crate::i18n::ui("Clear palette pins")).clicked() {
                                 prefs.pinned.clear();
                             }
                         });
@@ -141,7 +141,7 @@ impl Editor {
                     );
                     if !st.config.calculations.is_empty() {
                         g.note(ui, |ui| {
-                            if ui.button("Clear calculation history").clicked() {
+                            if ui.button(crate::i18n::ui("Clear calculation history")).clicked() {
                                 clear_calcs = true;
                             }
                         });
@@ -177,7 +177,7 @@ impl Editor {
                     });
                     g.custom(ui, |ui| {
                         ui.label(rich_medium(
-                            "Leave blank for Desktop, Documents and Downloads. Scans up to 25,000 filenames when you open the palette.",
+                            crate::i18n::ui("Leave blank for Desktop, Documents and Downloads. Scans up to 25,000 filenames when you open the palette."),
                             12.,
                             p.text_secondary,
                         ));
@@ -196,7 +196,7 @@ impl Editor {
                 group(ui, p, h, Some("Local AI chat"), |g, ui| {
                     g.custom(ui, |ui| {
                         ui.label(rich_medium(
-                            "Uses a local Ollama server on port 11434. Choose an installed model and enable chat under Sources.",
+                            crate::i18n::ui("Uses a local Ollama server on port 11434. Choose an installed model and enable chat under Sources."),
                             12.,
                             p.text_secondary,
                         ));
@@ -277,7 +277,7 @@ impl Editor {
                         ui.add_space(4.0);
                         ui.add(
                             egui::TextEdit::multiline(&mut prefs.instructions)
-                                .hint_text("Optional instructions for local AI")
+                                .hint_text(crate::i18n::ui("Optional instructions for local AI"))
                                 .margin(egui::Margin::symmetric(9, 5))
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(2),
@@ -290,7 +290,7 @@ impl Editor {
                     g.note(ui, |ui| {
                         ui.add_space(4.0);
                         ui.label(rich_medium(
-                            "Choose what appears in search. Browser tabs are read only when you open that category. Clipboard history stays in its own category.",
+                            crate::i18n::ui("Choose what appears in search. Browser tabs are read only when you open that category. Clipboard history stays in its own category."),
                             12.,
                             p.text_secondary,
                         ));
@@ -312,13 +312,13 @@ impl Editor {
                 group(ui, p, h, None, |g, ui| {
                     g.custom(ui, |ui| {
                         ui.label(rich_medium(
-                            "Add a reusable text snippet, a web search, or a local script. Enable each type under Sources.",
+                            crate::i18n::ui("Add a reusable text snippet, a web search, or a local script. Enable each type under Sources."),
                             12.,
                             p.text_secondary,
                         ));
                         ui.add_space(6.);
                         ui.label(rich_medium(
-                            "Optional trusted script folder · Only scripts with title and schemaVersion 1 directives are listed.",
+                            crate::i18n::ui("Optional trusted script folder · Only scripts with title and schemaVersion 1 directives are listed."),
                             12.,
                             p.text_secondary,
                         ));
@@ -356,7 +356,7 @@ impl Editor {
                     let mut close = false;
                     if let Some(d) = &mut self.draft {
                         g.custom(ui, |ui| {
-                            ui.label(rich_medium(d.kind.label(), 12.5, p.text_primary));
+                            ui.label(rich_medium(crate::i18n::ui(d.kind.label()), 12.5, p.text_primary));
                             ui.add_space(4.0);
                             let width = ui.available_width();
                             widgets::sleek_input(
@@ -373,7 +373,7 @@ impl Editor {
                                 }
                                 _ => "Absolute path to a trusted executable or script. No inline shell commands.",
                             };
-                            ui.label(rich_medium(hint, 12., p.text_secondary));
+                            ui.label(rich_medium(crate::i18n::ui(hint), 12., p.text_secondary));
                             ui.add(
                                 egui::TextEdit::multiline(&mut d.value)
                                     .desired_width(f32::INFINITY)
@@ -395,7 +395,7 @@ impl Editor {
                                     }
                                     close = true;
                                 }
-                                close |= ui.button("Cancel").clicked();
+                                close |= ui.button(crate::i18n::ui("Cancel")).clicked();
                             });
                         });
                     }

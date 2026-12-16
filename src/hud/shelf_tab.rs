@@ -143,7 +143,7 @@ pub fn draw_shelf_tab(
                         ui.add_space(28.0);
                         ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new("Drop files here")
+                                RichText::new(crate::i18n::ui("Drop files here"))
                                     .size(12.0)
                                     .strong()
                                     .color(pal.text_primary),
@@ -251,7 +251,7 @@ pub fn draw_shelf_tab(
                             .clicked()
                         {
                             ui.ctx().copy_text(st.wifi_share.url.clone());
-                            st.set_status("Copied URL");
+                            st.set_status(crate::i18n::ui("Copied URL"));
                         }
                         let (bg, fg, tip) = if running {
                             (
@@ -304,13 +304,13 @@ pub fn draw_shelf_tab(
                     ui.add_space(26.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Phone Transfer")
+                            RichText::new(crate::i18n::ui("Phone Transfer"))
                                 .size(12.0)
                                 .strong()
                                 .color(pal.text_primary),
                         );
                         ui.label(
-                            RichText::new("Tap QR icon · zero app needed")
+                            RichText::new(crate::i18n::ui("Tap QR icon · zero app needed"))
                                 .size(10.0)
                                 .color(pal.text_secondary),
                         );

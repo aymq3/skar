@@ -584,11 +584,11 @@ unsafe extern "system" fn tray_wnd_proc(
                         (CMD_OPEN_SETTINGS, "Settings..."),
                     ];
                     for (id, label) in items {
-                        let w = to_wide(label);
+                        let w = to_wide(crate::i18n::translated(label));
                         let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(w.as_ptr()));
                     }
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let q = to_wide("Quit Skar");
+                    let q = to_wide(crate::i18n::translated("Quit Skar"));
                     let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(q.as_ptr()));
 
                     let mut pt = POINT::default();

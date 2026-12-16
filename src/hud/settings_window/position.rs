@@ -7,7 +7,7 @@ use crate::theme::font_medium;
 use egui::{
     Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
-use rust_i18n::t;
+use crate::i18n::t;
 use std::time::Instant;
 
 pub(super) fn draw(
@@ -221,7 +221,7 @@ pub(super) fn placement_picker(
         }
         if resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(placement.label())
+            .on_hover_text(crate::i18n::ui(placement.label()))
             .clicked()
             && !selected
         {

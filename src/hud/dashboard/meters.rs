@@ -25,7 +25,7 @@ pub(super) fn world_clock(ui: &mut Ui, pal: &ThemePalette, clocks: &[WorldClock]
         let (label, dt) = resolved[0];
         let day_diff = dt.date_naive().signed_duration_since(local_date).num_days();
         let offset = format_utc_offset(dt.offset().local_minus_utc() / 60);
-        ui.label(rich_medium("World clock", 11.0, pal.text_secondary));
+        ui.label(rich_medium(crate::i18n::ui("World clock"), 11.0, pal.text_secondary));
         ui.label(rich_semibold(
             dt.format("%H:%M").to_string(),
             30.0,
@@ -106,7 +106,7 @@ pub(super) fn world_clock(ui: &mut Ui, pal: &ThemePalette, clocks: &[WorldClock]
 
 pub(super) fn disks(ui: &mut Ui, pal: &ThemePalette, disks: &[DiskUsage]) {
     if disks.is_empty() {
-        ui.label(rich_medium("Reading disks…", 11.0, pal.text_secondary));
+        ui.label(rich_medium(crate::i18n::ui("Reading disks…"), 11.0, pal.text_secondary));
         return;
     }
 
@@ -183,7 +183,7 @@ fn format_bytes(bytes: u64) -> String {
 
 pub(super) fn network(ui: &mut Ui, pal: &ThemePalette, perf: &PerfState) {
     ui.spacing_mut().item_spacing.y = 3.0;
-    ui.label(rich_semibold("Network", 12.0, pal.text_primary));
+    ui.label(rich_semibold(crate::i18n::ui("Network"), 12.0, pal.text_primary));
     let (graph, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
     let max_bps = perf
         .network_rx_history
@@ -225,7 +225,7 @@ pub(super) fn network(ui: &mut Ui, pal: &ThemePalette, perf: &PerfState) {
 pub(super) fn timer(ui: &mut Ui, pal: &ThemePalette, countdown: &mut Countdown) {
     let now = Instant::now();
     ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
-    ui.label(rich_semibold("Timer", 14.0, pal.text_primary));
+    ui.label(rich_semibold(crate::i18n::ui("Timer"), 14.0, pal.text_primary));
     ui.label(
         egui::RichText::new(countdown.format(now))
             .font(font_mono(27.0))

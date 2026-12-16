@@ -240,7 +240,7 @@ pub(super) fn hairline(ui: &mut Ui, pal: &SettingsPalette) {
 }
 
 pub(super) fn page_header(ui: &mut Ui, pal: &SettingsPalette, title: &str) {
-    ui.label(rich_semibold(title, 20.0, pal.text_primary));
+    ui.label(rich_semibold(crate::i18n::ui(title), 20.0, pal.text_primary));
     ui.add_space(16.0);
 }
 
@@ -255,7 +255,7 @@ pub(super) fn page_header_with_tab(
 ) {
     record_id(tab_id);
     let resp = ui.horizontal(|ui| {
-        ui.label(rich_semibold(title, 20.0, pal.text_primary));
+        ui.label(rich_semibold(crate::i18n::ui(title), 20.0, pal.text_primary));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let flag = enabled(&mut st.config.enabled_tabs);
@@ -265,7 +265,7 @@ pub(super) fn page_header_with_tab(
             {
                 st.config.save();
             }
-            ui.label(RichText::new("Show in HUD").size(11.5).color(pal.text_secondary));
+            ui.label(RichText::new(crate::i18n::ui("Show in HUD")).size(11.5).color(pal.text_secondary));
         });
     });
     check_highlight(ui, pal, resp.response.rect.expand(4.0), highlight, tab_id);
@@ -437,7 +437,7 @@ pub(super) fn group(
     add_contents: impl FnOnce(&mut Group<'_>, &mut Ui),
 ) {
     if let Some(title) = title {
-        ui.label(rich_semibold(title, 11.5, pal.text_secondary));
+        ui.label(rich_semibold(crate::i18n::ui(title), 11.5, pal.text_secondary));
         ui.add_space(6.0);
     }
     Frame::NONE
@@ -467,11 +467,11 @@ fn draw_title_and_tag(
         ui.horizontal(|ui| {
             ui.set_max_width(max_w);
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add(egui::Label::new(rich_medium(title, 13.0, pal.text_primary)).truncate());
+            ui.add(egui::Label::new(rich_medium(crate::i18n::ui(title), 13.0, pal.text_primary)).truncate());
             ui.label(RichText::new(tag).size(10.5).color(pal.text_muted));
         });
     } else {
-        ui.add(egui::Label::new(rich_medium(title, 13.0, pal.text_primary)).truncate());
+        ui.add(egui::Label::new(rich_medium(crate::i18n::ui(title), 13.0, pal.text_primary)).truncate());
     }
 }
 
@@ -520,7 +520,7 @@ fn setting_row_inner(
                             draw_title_and_tag(ui, pal, title, tag, left_w);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(desc).size(11.5).color(pal.text_secondary),
+                                    RichText::new(crate::i18n::ui(desc)).size(11.5).color(pal.text_secondary),
                                 )
                                 .wrap(),
                             );
